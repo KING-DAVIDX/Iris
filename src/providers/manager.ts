@@ -174,7 +174,8 @@ export class ProviderManager {
       FREELLM_MODEL
     ].filter((m, i, arr) => m && arr.indexOf(m) === i)
     const vision = all.filter((m) => m === pinned || isVisionModel(m))
-    const rest = all.filter((m) => !vision.includes(m))
+    // freellm/free-ai is known-blind and hallucinates descriptions — never a vision candidate.
+    const rest = all.filter((m) => !vision.includes(m) && m !== FREELLM_MODEL && m !== 'free-ai' && !m.startsWith('freellm'))
     return [...vision, ...rest]
   }
 
