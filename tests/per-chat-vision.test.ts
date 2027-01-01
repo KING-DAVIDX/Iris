@@ -120,7 +120,7 @@ describe('vision tries all providers, short failure', () => {
       const err = await pm.describeImages(img, 'image').catch((e) => e)
       expect(err).toBeInstanceOf(VisionUnavailableError)
       expect(err.message).toBe(VISION_FAILURE_MESSAGE)
-      expect(VISION_FAILURE_MESSAGE).toBe("⚠️ Couldn't view that image — current model can't view it right now. Resend later.")
+      expect(VISION_FAILURE_MESSAGE).toBe("⚠️ Couldn't view that image — current model can't view it right now. Try another model.")
       const err2 = await pm.chat([{ role: 'user', content: 'what is this?', images: img }], [], { chatJid: DM }).catch((e) => e)
       expect(err2).toBeInstanceOf(VisionUnavailableError)
       db.close()

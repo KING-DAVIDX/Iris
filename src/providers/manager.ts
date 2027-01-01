@@ -9,7 +9,7 @@ import type { ChatImage, ChatMessage, ChatProvider, ProviderResponse, ToolSpec }
 const ACTIVE_MODEL_KEY = 'active_model'
 const CUSTOM_MODELS_KEY = 'custom_models'
 
-export const VISION_FAILURE_MESSAGE = "⚠️ Couldn't view that image — current model can't view it right now. Resend later."
+export const VISION_FAILURE_MESSAGE = "⚠️ Couldn't view that image — current model can't view it right now. Try another model."
 export class VisionUnavailableError extends Error {
   constructor() { super(VISION_FAILURE_MESSAGE); this.name = 'VisionUnavailableError' }
 }

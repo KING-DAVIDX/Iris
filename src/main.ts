@@ -271,11 +271,11 @@ export class IrisRuntime {
     const typingTimer = setInterval(() => {
       void this.transport.sendComposing(msg.chatJid, true).catch(() => undefined)
     }, 8_000)
-    const progressTimer = setTimeout(() => {
+    const progressTimer = isMedia ? undefined : setTimeout(() => {
       progressSent = true
       void this.pacer.schedule(() => this.transport.sendText(
         msg.chatJid,
-        isMedia ? '👀 Looking at it, one moment…' : '⏳ Still working on it…',
+        '⏳ Still working on it…',
         msg.isGroup ? { quote: msg.raw } : undefined
       )).catch(() => undefined)
     }, 20_000)
