@@ -131,6 +131,7 @@ Basic agent commands only — everything else is natural language.
 | `/help` | Command help |
 | `/welcome` | Welcome guide (also sent once to your own chat on first connect) |
 | `/logout` | Owner only — wipe session (asks to confirm) |
+| `/yolo` | Owner only — explains + confirms, then no permission asks for exec/fs/WhatsApp destructive actions (persisted, default off); `/yolo off` disables. `/stop`, `/logout`, enabling YOLO always ask |
 
 ## Tools & skills
 

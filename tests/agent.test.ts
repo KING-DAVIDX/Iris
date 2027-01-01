@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { handleCommand } from '../src/agent/commands'
+import { handleCommand, isYoloOn } from '../src/agent/commands'
 import { AgentLoop } from '../src/agent/loop'
 import { PersonaLoader } from '../src/agent/persona'
 import { SessionManager } from '../src/agent/session'
@@ -223,6 +223,31 @@ describe('providers and agent loop (live HTTP against local OpenAI-compatible se
     expect(await handleCommand('/bogus', common)).toContain('Unknown command')
     expect(await handleCommand('hello', common)).toBeNull()
     expect(config.owner.phoneJid).toBe('15550000000@s.whatsapp.net')
+  })
+
+  test('/yolo explains, confirms, persists, off disables; owner only', async () => {
+    const { providers } = makeRuntime()
+    let asked = ''
+    const common = {
+      chatJid: '15550000000@s.whatsapp.net', actor: '15550000000@s.whatsapp.net',
+      db, providers, skills: [], isOwner: true,
+      confirm: async (d: string) => { asked = d; return true },
+      logout: async () => undefined, stop: () => undefined
+    }
+    expect(await handleCommand('/status', common)).toContain('⚡ YOLO: off')
+    expect(await handleCommand('/yolo', common)).toContain('YOLO on')
+    expect(asked).toContain('No permission asks')
+    expect(asked).toContain('Risk')
+    expect(isYoloOn(db, common.actor)).toBe(true)
+    expect(await handleCommand('/status', common)).toContain('⚡ YOLO: on')
+    expect(await handleCommand('/help', common)).toContain('/yolo')
+    expect(await handleCommand('/welcome', common)).toContain('/yolo')
+    expect(await handleCommand('/yolo off', common)).toContain('YOLO off')
+    expect(isYoloOn(db, common.actor)).toBe(false)
+    const no = { ...common, confirm: async () => false }
+    expect(await handleCommand('/yolo', no)).toContain('not enabled')
+    expect(isYoloOn(db, common.actor)).toBe(false)
+    expect(await handleCommand('/yolo', { ...common, isOwner: false })).toContain('Denied')
   })
 })
 

@@ -1,6 +1,6 @@
 import { irisConfig } from '../iris.config'
 import { AgentLoop } from './agent/loop'
-import { handleCommand } from './agent/commands'
+import { handleCommand, isYoloOn } from './agent/commands'
 import { PersonaLoader } from './agent/persona'
 import { SessionManager } from './agent/session'
 import { loadConfig } from './config'
@@ -251,7 +251,8 @@ export class IrisRuntime {
       providers: this.providers,
       skills: [],
       isOwner: this.isOwner(actor),
-      confirm: (description) => this.confirmForChat(chatJid, description),
+      confirm: (description, force) => this.confirmForChat(chatJid, description, force),
+      yoloKey: this.ownerChatJid(),
       logout: async () => {
         this.permanentlyStopped = true
         this.running = false
@@ -273,7 +274,12 @@ export class IrisRuntime {
     await this.agent.run(actor, chatJid, text)
   }
 
-  private async confirmForChat(chatJid: string, description: string): Promise<boolean> {
+  private async confirmForChat(chatJid: string, description: string, force = false): Promise<boolean> {
+    if (!force && isYoloOn(this.db, this.ownerChatJid())) {
+      this.log.info({ description: description.slice(0, 200) }, 'yolo: confirmation bypassed')
+      this.audit.record({ actor: 'owner', kind: 'access', action: 'yolo_bypass', target: chatJid, allowed: true, detail: { description: description.slice(0, 500) } })
+      return true
+    }
     await this.pacer.schedule(() =>
       this.transport.sendText(chatJid, `${description}\n✅ Reply "yes" to confirm or ❌ "no" to cancel.`)
     )

@@ -8,7 +8,8 @@ export interface CommandContext {
   readonly db: IrisDb
   readonly providers: ProviderManager
   readonly skills: readonly string[]
-  readonly confirm: (description: string) => Promise<boolean>
+  readonly confirm: (description: string, force?: boolean) => Promise<boolean>
+  readonly yoloKey?: string
   readonly logout: () => Promise<void>
   readonly stop: () => void
   readonly isOwner: boolean
@@ -22,11 +23,26 @@ const HELP = [
   '🧩 /skills — available skills',
   '🧠 /memory <query> — search long-term memory',
   '👋 /welcome — welcome guide',
+  '⚡ /yolo — no-permission mode (owner only), /yolo off to disable',
   '🛑 /stop — shut down Iris (owner only)',
   '🔓 /logout — unpair + wipe (owner only)',
   '❓ /help — this list',
   '',
   '💬 Anything else goes to the AI agent.'
+].join('\n')
+
+export function yoloStateKey(ctx: Pick<CommandContext, 'actor' | 'yoloKey'>): string {
+  return `yolo_mode:${ctx.yoloKey ?? ctx.actor}`
+}
+export function isYoloOn(db: IrisDb, key: string): boolean {
+  return db.getState(`yolo_mode:${key}`) === 'on'
+}
+export const YOLO_EXPLAIN = [
+  '⚡ *YOLO mode*',
+  'No permission asks: exec commands, file overwrite/delete, and WhatsApp changes (channel/status/group/profile/media) run direct — even destructive ones.',
+  '⚠️ Risk: a mistaken or manipulated instruction can delete files, run harmful commands, or post/send without you seeing it first. Audit log still records everything.',
+  '/stop, /logout and turning YOLO on always still ask. Disable anytime: /yolo off',
+  'Are you ready to enable YOLO?'
 ].join('\n')
 
 export async function handleCommand(
@@ -69,7 +85,8 @@ export async function handleCommand(
         `🧠 Memories: ${counts.memories}`,
         `🧩 Skills: ${ctx.skills.length}`,
         `⏱️ Uptime: ${Math.floor(process.uptime())}s`,
-        `📦 RAM: ${Math.round(process.memoryUsage().rss / 1024 / 1024)} MB`
+        `📦 RAM: ${Math.round(process.memoryUsage().rss / 1024 / 1024)} MB`,
+        `⚡ YOLO: ${isYoloOn(ctx.db, ctx.yoloKey ?? ctx.actor) ? 'on' : 'off'}`
       ].join('\n')
     }
     case '/skills':
@@ -83,14 +100,27 @@ export async function handleCommand(
         ? ['🧠 *Memories:*', ...rows.map((r) => `• #${r.id}: ${r.text}`)].join('\n')
         : '🧠 No matching memories.'
     }
+    case '/yolo': {
+      if (!ctx.isOwner) return '🔒 Denied: owner only.'
+      const key = ctx.yoloKey ?? ctx.actor
+      if (restText.toLowerCase() === 'off') {
+        ctx.db.setState(yoloStateKey(ctx), 'off')
+        return '⚡ YOLO off — permission asks are back.'
+      }
+      if (restText) return '⚡ Usage: /yolo to enable, /yolo off to disable.'
+      if (isYoloOn(ctx.db, key)) return '⚡ YOLO already on. /yolo off to disable.'
+      if (!(await ctx.confirm(YOLO_EXPLAIN, true))) return '↩️ YOLO not enabled.'
+      ctx.db.setState(yoloStateKey(ctx), 'on')
+      return '⚡ *YOLO on* — no permission asks. /yolo off anytime.'
+    }
     case '/stop':
       if (!ctx.isOwner) return '🔒 Denied: owner only.'
-      if (!(await ctx.confirm('🛑 Shut down Iris?'))) return '↩️ Cancelled.'
+      if (!(await ctx.confirm('🛑 Shut down Iris?', true))) return '↩️ Cancelled.'
       ctx.stop()
       return '🛑 Shutting down Iris. Bye for now 👋'
     case '/logout':
       if (!ctx.isOwner) return '🔒 Denied: owner only.'
-      if (!(await ctx.confirm('🔓 Unpair this device and wipe all Iris data?'))) {
+      if (!(await ctx.confirm('🔓 Unpair this device and wipe all Iris data?', true))) {
         return '↩️ Cancelled.'
       }
       await ctx.logout()

@@ -17,6 +17,7 @@ export function welcomeMessage(model: string): string {
     '🧩 /skills — available skills',
     '❓ /help — all commands',
     '👋 /welcome — show this again',
+    '⚡ /yolo — no-permission mode (owner only, /yolo off to disable)',
     '',
     'That’s it. Message me like a person — I’ll handle the rest. 🌿'
   ].join('\n')
