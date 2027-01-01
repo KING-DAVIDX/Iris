@@ -67,7 +67,10 @@ const envSchema = z.object({
   IRIS_OUTGOING_JITTER_MS: nonNegativeInt(600),
 
   WHISPER_CMD: z.string().optional().default(''),
-  TTS_CMD: z.string().optional().default('')
+  TTS_CMD: z.string().optional().default(''),
+  // off | voice (reply by voice when owner sent voice) | always
+  IRIS_VOICE_REPLY: z.enum(['off','voice','always']).optional().default('voice'),
+  IRIS_SKILLS_DIRS: csv
 })
 
 export type IrisEnv = z.infer<typeof envSchema>
@@ -132,6 +135,7 @@ export interface IrisConfig {
   readonly dbPath: string
   readonly personaDir: string
   readonly skillsDir: string
+  readonly skillsDirs: readonly string[]
   readonly execApproved: readonly string[]
   readonly fsAllowedDirs: readonly string[]
   readonly toolPermissions: ReadonlySet<string>
@@ -241,6 +245,7 @@ export function loadConfig(
     dbPath: `${dataDir}/iris.db`,
     personaDir: workspaceDir,
     skillsDir: `${workspaceDir}/skills`,
+    skillsDirs: e.IRIS_SKILLS_DIRS.length ? e.IRIS_SKILLS_DIRS : ['./skills', `${workspaceDir}/skills`],
     execApproved,
     fsAllowedDirs: e.IRIS_FS_ALLOWED_DIRS,
     toolPermissions: new Set(toolPermissions),

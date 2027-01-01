@@ -1,13 +1,15 @@
 import type { IrisDb } from '../db'
 import type { ProviderManager } from '../providers/manager'
 import { welcomeMessage } from './welcome'
+import { nextCronRun } from '../ops/cron'
+import type { SkillInfo } from '../skills/loader'
 
 export interface CommandContext {
   readonly chatJid: string
   readonly actor: string
   readonly db: IrisDb
   readonly providers: ProviderManager
-  readonly skills: readonly string[]
+  readonly skills: readonly (string | SkillInfo)[]
   readonly confirm: (description: string, force?: boolean) => Promise<boolean>
   readonly yoloKey?: string
   readonly logout: () => Promise<void>
@@ -21,6 +23,7 @@ const HELP = [
   '🤖 /model [name] — list or switch models',
   '🟢 /status — runtime status',
   '🧩 /skills — available skills',
+  '⏰ /schedule — cron jobs: list | add <cron> | <prompt> | delete <id>',
   '🧠 /memory <query> — search long-term memory',
   '👋 /welcome — welcome guide',
   '⚡ /yolo — no-permission mode (owner only), /yolo off to disable',
@@ -91,8 +94,29 @@ export async function handleCommand(
     }
     case '/skills':
       return ctx.skills.length
-        ? `🧩 *Skills:* ${ctx.skills.join(', ')}`
-        : '🧩 No skills installed yet.'
+        ? ['🧩 *Skills:*', ...ctx.skills.map((s) => typeof s === 'string' ? `• ${s}` : `• *${s.name}* — ${s.description}`)].join('\n')
+        : '🧩 No skills installed yet. Add skills/<name>/SKILL.md.'
+    case '/schedule': {
+      const [sub, ...args] = restText.split(/\s+/)
+      if (!sub || sub === 'list') {
+        const rows = ctx.db.listSchedules()
+        return rows.length
+          ? ['⏰ *Scheduled jobs:*', ...rows.map((r) => `${r.enabled ? '🟢' : '⚪'} ${r.id} \`${r.cron}\` next ${r.enabled ? nextCronRun(r.cron).toLocaleString() : '-'} — ${r.prompt}`)].join('\n')
+          : '⏰ No scheduled jobs. Add: /schedule add 0 9 * * * | Morning briefing'
+      }
+      if (sub === 'delete' && args[0]) return ctx.db.deleteSchedule(args[0]) ? `✅ Deleted ${args[0]}.` : '⚠️ Job not found.'
+      if (sub === 'add') {
+        const raw = restText.slice(3).trim(); const [cronPart, ...promptParts] = raw.split('|')
+        const cron = (cronPart ?? '').trim(); const prompt = promptParts.join('|').trim()
+        if (!cron || !prompt) return '⏰ Usage: /schedule add <cron> | <prompt>  e.g. /schedule add 0 9 * * * | Morning briefing'
+        try {
+          const next = nextCronRun(cron); const id = `job-${Date.now().toString(36)}`
+          ctx.db.upsertSchedule({ id, chatJid: ctx.chatJid, cron, prompt, createdAtMs: Date.now(), enabled: true })
+          return `✅ Scheduled ${id} \`${cron}\`, next ${next.toLocaleString()}.`
+        } catch (err) { return `⚠️ ${err instanceof Error ? err.message : String(err)}` }
+      }
+      return '⏰ Usage: /schedule [list | add <cron> | <prompt> | delete <id>]'
+    }
     case '/memory': {
       if (!restText) return '🧠 Usage: /memory <query>'
       const rows = ctx.db.recallMemory(restText, 10)

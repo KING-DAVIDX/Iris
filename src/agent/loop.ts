@@ -46,7 +46,7 @@ export class AgentLoop {
     this.deps = deps
   }
 
-  async run(actor: string, chatJid: string, userText: string): Promise<void> {
+  async run(actor: string, chatJid: string, userText: string, opts: { send?: boolean } = {}): Promise<string> {
     const {
       session,
       providers,
@@ -62,13 +62,14 @@ export class AgentLoop {
     const messages: ProviderMessage[] = await session.buildMessages(chatJid, userText)
     const history: DbMessage[] = [{ role: 'user', content: userText }]
 
-    await transport.sendComposing(chatJid, true).catch(() => undefined)
+    const send = opts.send !== false
+    if (send) await transport.sendComposing(chatJid, true).catch(() => undefined)
     const startedAt = Date.now()
     let progressSent = false
     const progressTimer = setInterval(() => {
       if (!progressSent && Date.now() - startedAt > 15_000) {
         progressSent = true
-        void pacer.schedule(() => transport.sendText(chatJid, 'Still working on it…'))
+        if (send) void pacer.schedule(() => transport.sendText(chatJid, 'Still working on it…'))
       }
     }, 5_000)
 
@@ -135,7 +136,7 @@ export class AgentLoop {
       }
       session.saveHistory(chatJid, history)
 
-      for (const chunk of chunkReply(finalText)) {
+      if (send) for (const chunk of chunkReply(finalText)) {
         await pacer.schedule(() => transport.sendText(chatJid, chunk))
       }
       audit.record({
@@ -146,9 +147,10 @@ export class AgentLoop {
         allowed: true,
         detail: { rounds: Math.min(maxRounds, Math.ceil(history.length / 2)), chars: finalText.length }
       })
+      return finalText
     } finally {
       clearInterval(progressTimer)
-      await transport.sendComposing(chatJid, false).catch(() => undefined)
+      if (send) await transport.sendComposing(chatJid, false).catch(() => undefined)
     }
   }
 }

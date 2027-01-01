@@ -24,6 +24,14 @@ import { createWhatsAppStatusTool } from './tools/whatsapp/status'
 import { gateMessage } from './agent/gating'
 import { welcomeMessage } from './agent/welcome'
 import { ZapoAdapter } from './transport/zapo'
+import { SkillLoader } from './skills/loader'
+import { createSkillTool } from './tools/skill'
+import { createScheduleTool } from './tools/schedule'
+import { createVoiceTool } from './tools/voice'
+import { createSubagentTool } from './agent/subagent'
+import { Scheduler } from './ops/scheduler'
+import { Heartbeat } from './ops/heartbeat'
+import { synthesize, transcribe, voiceConfigured } from './voice'
 
 const BACKOFF_MIN_MS = 2_000
 const BACKOFF_MAX_MS = 60_000
@@ -51,6 +59,10 @@ export class IrisRuntime {
   readonly tools: ToolRegistry
   readonly session: SessionManager
   readonly agent: AgentLoop
+  readonly skills: SkillLoader
+  readonly scheduler: Scheduler
+  readonly heartbeat: Heartbeat
+  private healthServer: ReturnType<typeof Bun.serve> | null = null
 
   private running = false
   private permanentlyStopped = false
@@ -81,6 +93,10 @@ export class IrisRuntime {
     this.tools.register(createExecTool(this.config))
     this.tools.register(createFsTool(this.config))
     this.tools.register(createWebTool())
+    this.skills = new SkillLoader(this.config.skillsDirs)
+    this.tools.register(createSkillTool(this.skills))
+    this.tools.register(createScheduleTool(this.db))
+    this.tools.register(createVoiceTool(this.config))
     this.tools.register(createWhatsAppMessageTool())
     this.tools.register(createWhatsAppChannelTool())
     this.tools.register(createWhatsAppStatusTool())
@@ -109,6 +125,19 @@ export class IrisRuntime {
       isOwner: (actor) => this.isOwner(actor),
       resolveMessageEvent: (id) => this.transport.getRawEvent(id)
     })
+    this.tools.register(createSubagentTool({
+      providers: this.providers, tools: this.tools,
+      systemPrompt: () => this.persona.buildSystemPrompt(this.config.owner.name, [])
+    }))
+    this.scheduler = new Scheduler(this.db, this.log, async (chatJid, prompt, id) => {
+      this.log.info({ id }, 'scheduled job firing')
+      await this.agent.run(this.ownerChatJid(), chatJid, `[Scheduled job ${id}] ${prompt}`)
+    })
+    this.heartbeat = new Heartbeat(
+      this.config.workspaceDir, this.config.heartbeatMs, this.log,
+      (prompt) => this.agent.run(this.ownerChatJid(), this.ownerChatJid(), prompt, { send: false }),
+      async (text) => { await this.pacer.schedule(() => this.transport.sendText(this.ownerChatJid(), text)) }
+    )
     this.bindTransport()
   }
 
@@ -192,7 +221,7 @@ export class IrisRuntime {
       }
 
       void this.transport.sendReceipt(msg.raw, 'read').catch(() => undefined)
-      void this.handleMessage(decision.actor, decision.text, msg.chatJid).catch((err) => {
+      void this.handleInbound(decision.actor, decision.text, msg).catch((err) => {
         this.log.error({ err }, 'message handling failed')
       })
     })
@@ -227,7 +256,28 @@ export class IrisRuntime {
     )
   }
 
-  private async handleMessage(actor: string, text: string, chatJid: string): Promise<void> {
+  private async handleInbound(actor: string, text: string, msg: { chatJid: string; media?: { kind: string; ref: unknown; mimetype?: string }; raw: unknown }): Promise<void> {
+    let finalText = text
+    const isVoice = msg.media?.kind === 'audio'
+    if (isVoice) {
+      if (voiceConfigured(this.config).stt) {
+        try {
+          const bytes = await this.transport.downloadMedia(msg.raw)
+          const transcript = await transcribe(this.config, bytes, 'ogg')
+          if (transcript) finalText = `[Voice note transcript] ${transcript}${text ? `\nCaption: ${text}` : ''}`
+          else if (!text) finalText = '[Voice note received but transcription was empty. Ask owner to repeat or set WHISPER_CMD.]'
+        } catch (err) {
+          this.log.warn({ err }, 'voice transcription failed')
+          if (!text) finalText = '[Voice note received but transcription failed. Tell owner WHISPER_CMD needs checking.]'
+        }
+      } else if (!text) {
+        finalText = '[Voice note received. Voice transcription is not configured yet (WHISPER_CMD) — tell owner briefly and ask for text.]'
+      }
+    }
+    await this.handleMessage(actor, finalText, msg.chatJid, isVoice)
+  }
+
+  private async handleMessage(actor: string, text: string, chatJid: string, wasVoice = false): Promise<void> {
     const confirmKey = this.confirmations.has(chatJid) ? chatJid : this.ownerChatJid()
     const pending = this.confirmations.get(confirmKey)
     if (pending && this.isOwner(actor)) {
@@ -249,7 +299,7 @@ export class IrisRuntime {
       actor,
       db: this.db,
       providers: this.providers,
-      skills: [],
+      skills: this.skills.list(),
       isOwner: this.isOwner(actor),
       confirm: (description, force) => this.confirmForChat(chatJid, description, force),
       yoloKey: this.ownerChatJid(),
@@ -271,7 +321,14 @@ export class IrisRuntime {
       return
     }
 
-    await this.agent.run(actor, chatJid, text)
+    const reply = await this.agent.run(actor, chatJid, text)
+    const mode = this.config.env.IRIS_VOICE_REPLY
+    if (reply && voiceConfigured(this.config).tts && (mode === 'always' || (mode === 'voice' && wasVoice))) {
+      try {
+        const audio = await synthesize(this.config, reply)
+        if (audio) await (this.transport.raw as { message: { send: (to: string, c: unknown) => Promise<unknown> } }).message.send(chatJid, { type: 'audio', media: audio, ptt: true })
+      } catch (err) { this.log.warn({ err }, 'voice reply failed') }
+    }
   }
 
   private async confirmForChat(chatJid: string, description: string, force = false): Promise<boolean> {
@@ -315,6 +372,14 @@ export class IrisRuntime {
 
   start(): void {
     this.running = true
+    this.scheduler.start()
+    this.heartbeat.start()
+    try {
+      this.healthServer = Bun.serve({
+        hostname: this.config.env.IRIS_HEALTH_HOST, port: this.config.env.IRIS_HEALTH_PORT,
+        fetch: () => Response.json({ ok: true, app: 'iris', uptime: Math.floor(process.uptime()), ramMb: Math.round(process.memoryUsage().rss / 1024 / 1024), skills: this.skills.list().length, schedules: this.db.counts().schedules })
+      })
+    } catch (err) { this.log.warn({ err }, 'health server failed to start') }
   }
 
   async connect(): Promise<void> {
@@ -335,6 +400,7 @@ export class IrisRuntime {
     this.running = false
     this.shutdownPromise = (async () => {
       this.log.info('shutting down')
+      this.scheduler.stop(); this.heartbeat.stop(); this.healthServer?.stop()
       try {
         await this.transport.disconnect()
       } catch (err) {

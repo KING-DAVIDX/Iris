@@ -48,6 +48,7 @@ export interface ScheduleRow {
   readonly prompt: string
   readonly createdAtMs: number
   readonly enabled: boolean
+  readonly lastRunMs?: number | null
 }
 
 export class IrisDb {
@@ -110,6 +111,8 @@ export class IrisDb {
       CREATE INDEX IF NOT EXISTS iris_audit_ts ON iris_audit (ts_ms DESC);
       CREATE INDEX IF NOT EXISTS iris_memory_created ON iris_memory (created_at_ms DESC);
     `)
+    const cols=this.db.query<{name:string},[]>('PRAGMA table_info(iris_schedules)').all().map(r=>r.name)
+    if(!cols.includes('last_run_ms')) this.db.exec('ALTER TABLE iris_schedules ADD COLUMN last_run_ms INTEGER')
   }
 
   close(): void {
@@ -267,6 +270,10 @@ export class IrisDb {
       createdAtMs: r.created_at_ms,
       enabled: r.enabled === 1
     }))
+  }
+
+  markScheduleRun(id: string, tsMs: number): void {
+    this.db.query('UPDATE iris_schedules SET last_run_ms = ? WHERE id = ?').run(tsMs, id)
   }
 
   deleteSchedule(id: string): boolean {

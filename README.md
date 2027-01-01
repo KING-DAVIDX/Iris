@@ -126,6 +126,7 @@ Basic agent commands only — everything else is natural language.
 | `/model [name]` | List / switch AI model |
 | `/status` | Agent status, uptime |
 | `/skills` | List installed skills |
+| `/schedule` | Cron jobs: list, `add <cron> \| <prompt>`, `delete <id>` |
 | `/memory` | Show long-term memory |
 | `/stop` | Abort the running task |
 | `/help` | Command help |
@@ -160,14 +161,30 @@ owner to confirm in chat first.
 - **web** — fetch a public URL as text or search (keyless DuckDuckGo);
   private/local addresses blocked (SSRF guard, redirects re-checked)
 
-Roadmap tools: `scheduler` (agent-created cron), voice in/out via
-whisper/TTS hooks.
+- **skill** — list/load `SKILL.md` skills on demand
+- **schedule** — recurring cron jobs (SQLite-persisted, fire as agent turns)
+- **voice** — speak a WhatsApp voice note via `TTS_CMD`
+- **subagent** — spawn 1–5 parallel sub-agents for independent tasks
 
-**Skills** are folders with a `SKILL.md` (name, description, declared
-permissions — denied by default, granted in `iris.config.ts`). The agent
-discovers skills by description and loads them on demand, keeping context
-lean. Skill loader is on the roadmap; `/skills` already reports what's
-installed.
+**Skills** live in `skills/<name>/SKILL.md` and `workspace/skills/`
+(frontmatter: name, description, permissions — denied by default, granted
+in `iris.config.ts`). Samples included: `sysinfo`, `channel`. `/skills`
+lists them; the agent loads one on demand, keeping context lean.
+
+**Voice:** voice notes are transcribed when `WHISPER_CMD` is set (audio
+path as last arg, transcript on stdout — see `scripts/whisper-faster.py`
+for faster-whisper); without it Iris says so gracefully. Voice replies
+use `TTS_CMD` (text on stdin, audio path as last arg) per
+`IRIS_VOICE_REPLY=off|voice|always`.
+
+**Scheduler + heartbeat:** cron jobs via `/schedule` or the `schedule`
+tool (5-field cron or `@daily`/`@hourly`/`@weekly`, local time).
+Heartbeat reads `workspace/HEARTBEAT.md` every `IRIS_HEARTBEAT_MS` and
+stays silent unless something needs action (`HEARTBEAT_OK` = silent).
+Health: `GET http://127.0.0.1:8088/` JSON.
+
+**Run anywhere:** `./install.sh`, or `docker compose up -d` (see
+Dockerfile). CI runs typecheck + tests on every push.
 
 ## Architecture
 

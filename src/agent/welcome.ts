@@ -15,6 +15,8 @@ export function welcomeMessage(model: string): string {
     '✅ /new — fresh session',
     '🧠 /memory <query> — search memory',
     '🧩 /skills — available skills',
+    '⏰ /schedule — recurring cron jobs',
+    '🎙️ Voice notes work when transcription is configured',
     '❓ /help — all commands',
     '👋 /welcome — show this again',
     '⚡ /yolo — no-permission mode (owner only, /yolo off to disable)',

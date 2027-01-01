@@ -12,7 +12,6 @@
     "dev": "bun --watch src/main.ts",
     "typecheck": "tsc --noEmit",
     "test": "bun test",
-    "migrate": "bun run src/cli/migrate.ts",
     "bench": "bun run bench/startup.ts"
   },
   "dependencies": {
