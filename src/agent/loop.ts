@@ -19,6 +19,7 @@ export interface AgentLoopDeps {
   readonly log: IrisLogger
   readonly maxRounds: number
   readonly confirm: (description: string) => Promise<boolean>
+  readonly isOwner?: (actor: string) => boolean
   /** Resolve a recent inbound message event by stanza id (media download). */
   readonly resolveMessageEvent?: (id: string) => unknown
 }
@@ -73,6 +74,7 @@ export class AgentLoop {
 
     const toolCtx: ToolContext = {
       actor,
+      isOwner: this.deps.isOwner?.(actor) ?? false,
       chatJid,
       audit,
       log,

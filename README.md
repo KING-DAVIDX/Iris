@@ -150,8 +150,16 @@ The agent acts through permission-gated, audit-logged tools:
 Posting, member changes and other externally visible actions ask the
 owner to confirm in chat first.
 
-Roadmap tools: `exec` (allowlisted shell), `fs` (workspace sandbox),
-`web` (search/fetch), `scheduler` (agent-created cron), voice in/out via
+- **exec** — shell commands, owner-only, timeout + output cap, audit
+  logged; destructive or non-allowlisted commands (`IRIS_EXEC_APPROVED`)
+  ask the owner to confirm in chat first
+- **fs** — read/write/edit/list/delete inside the workspace (plus
+  `IRIS_FS_ALLOWED_DIRS`); traversal/symlink escapes denied,
+  overwrite/delete confirm first
+- **web** — fetch a public URL as text or search (keyless DuckDuckGo);
+  private/local addresses blocked (SSRF guard, redirects re-checked)
+
+Roadmap tools: `scheduler` (agent-created cron), voice in/out via
 whisper/TTS hooks.
 
 **Skills** are folders with a `SKILL.md` (name, description, declared

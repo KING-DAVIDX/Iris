@@ -12,6 +12,9 @@ import { Allowlist } from './security/allowlist'
 import { AuditLog } from './security/audit'
 import { ToolRegistry } from './tools/registry'
 import { createMemoryTool } from './tools/memory'
+import { createExecTool } from './tools/exec'
+import { createFsTool } from './tools/fs'
+import { createWebTool } from './tools/web'
 import { createWhatsAppChannelTool } from './tools/whatsapp/channel'
 import { createWhatsAppGroupTool } from './tools/whatsapp/group'
 import { createWhatsAppMediaTool } from './tools/whatsapp/media'
@@ -75,6 +78,9 @@ export class IrisRuntime {
     this.providers = new ProviderManager(this.config, this.db, this.log)
     this.tools = new ToolRegistry(this.config)
     this.tools.register(createMemoryTool(this.db))
+    this.tools.register(createExecTool(this.config))
+    this.tools.register(createFsTool(this.config))
+    this.tools.register(createWebTool())
     this.tools.register(createWhatsAppMessageTool())
     this.tools.register(createWhatsAppChannelTool())
     this.tools.register(createWhatsAppStatusTool())
@@ -100,6 +106,7 @@ export class IrisRuntime {
       log: this.log,
       maxRounds: this.config.maxToolRounds,
       confirm: (description) => this.confirmForChat(this.ownerChatJid(), description),
+      isOwner: (actor) => this.isOwner(actor),
       resolveMessageEvent: (id) => this.transport.getRawEvent(id)
     })
     this.bindTransport()

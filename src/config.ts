@@ -58,6 +58,7 @@ const envSchema = z.object({
 
   IRIS_TOOL_PERMISSIONS: csv,
   IRIS_EXEC_APPROVED: csv,
+  IRIS_FS_ALLOWED_DIRS: csv,
   IRIS_MAX_TOOL_ROUNDS: positiveInt(10),
   IRIS_COMPACT_AFTER_MESSAGES: positiveInt(40),
   IRIS_COMPACT_KEEP_RECENT: positiveInt(12),
@@ -132,6 +133,7 @@ export interface IrisConfig {
   readonly personaDir: string
   readonly skillsDir: string
   readonly execApproved: readonly string[]
+  readonly fsAllowedDirs: readonly string[]
   readonly toolPermissions: ReadonlySet<string>
   readonly skillPermissions: Readonly<Record<string, readonly string[]>>
   readonly maxToolRounds: number
@@ -240,6 +242,7 @@ export function loadConfig(
     personaDir: workspaceDir,
     skillsDir: `${workspaceDir}/skills`,
     execApproved,
+    fsAllowedDirs: e.IRIS_FS_ALLOWED_DIRS,
     toolPermissions: new Set(toolPermissions),
     skillPermissions: overrides.skillPermissions ?? {},
     maxToolRounds: overrides.maxToolRounds ?? e.IRIS_MAX_TOOL_ROUNDS,

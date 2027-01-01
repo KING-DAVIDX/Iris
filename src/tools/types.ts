@@ -5,6 +5,8 @@ import type { WhatsAppPort } from '../transport/port'
 
 export interface ToolContext {
   readonly actor: string
+  /** True when the actor is the configured owner (exec/fs gate). */
+  readonly isOwner: boolean
   readonly chatJid: string
   readonly audit: AuditLog
   readonly log: IrisLogger
