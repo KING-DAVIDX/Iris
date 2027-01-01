@@ -1,0 +1,15 @@
+node_modules/
+dist/
+.env
+.env.*
+!.env.example
+auth/
+*.db
+*.db-shm
+*.db-wal
+qr.png
+data/
+workspace/data/
+*.log
+coverage/
+.DS_Store

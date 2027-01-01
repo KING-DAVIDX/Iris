@@ -1,0 +1,349 @@
+import { mkdirSync } from 'node:fs'
+import { dirname } from 'node:path'
+import { Database } from 'bun:sqlite'
+
+export interface ToolCallRecord {
+  readonly id: string
+  readonly name: string
+  readonly arguments: Record<string, unknown>
+}
+
+export interface ChatMessage {
+  readonly role: 'system' | 'user' | 'assistant' | 'tool'
+  readonly content: string
+  readonly name?: string
+  readonly toolCallId?: string
+  readonly toolName?: string
+  readonly toolCalls?: readonly ToolCallRecord[]
+}
+
+export interface SessionRow {
+  readonly chatJid: string
+  readonly messages: ChatMessage[]
+  readonly summary: string
+  readonly updatedAtMs: number
+}
+
+export interface MemoryRow {
+  readonly id: number
+  readonly text: string
+  readonly tags: readonly string[]
+  readonly createdAtMs: number
+}
+
+export interface AuditRow {
+  readonly tsMs: number
+  readonly actor: string
+  readonly kind: string
+  readonly action: string
+  readonly target: string
+  readonly allowed: boolean
+  readonly detail: Record<string, unknown>
+}
+
+export interface ScheduleRow {
+  readonly id: string
+  readonly chatJid: string
+  readonly cron: string
+  readonly prompt: string
+  readonly createdAtMs: number
+  readonly enabled: boolean
+}
+
+export class IrisDb {
+  private readonly db: Database
+
+  constructor(path: string) {
+    mkdirSync(dirname(path), { recursive: true })
+    this.db = new Database(path)
+    this.db.exec('PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;')
+    this.migrate()
+  }
+
+  private migrate(): void {
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS iris_sessions (
+        chat_jid TEXT PRIMARY KEY,
+        messages_json TEXT NOT NULL DEFAULT '[]',
+        summary TEXT NOT NULL DEFAULT '',
+        updated_at_ms INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS iris_memory (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        text TEXT NOT NULL,
+        tags_json TEXT NOT NULL DEFAULT '[]',
+        created_at_ms INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS iris_audit (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        ts_ms INTEGER NOT NULL,
+        actor TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        action TEXT NOT NULL,
+        target TEXT NOT NULL DEFAULT '',
+        allowed INTEGER NOT NULL,
+        detail_json TEXT NOT NULL DEFAULT '{}'
+      );
+      CREATE TABLE IF NOT EXISTS iris_schedules (
+        id TEXT PRIMARY KEY,
+        chat_jid TEXT NOT NULL,
+        cron TEXT NOT NULL,
+        prompt TEXT NOT NULL,
+        created_at_ms INTEGER NOT NULL,
+        enabled INTEGER NOT NULL DEFAULT 1
+      );
+      CREATE TABLE IF NOT EXISTS iris_allowlist (
+        jid TEXT PRIMARY KEY,
+        kind TEXT NOT NULL,
+        label TEXT NOT NULL DEFAULT '',
+        created_at_ms INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS iris_jid_map (
+        jid TEXT PRIMARY KEY,
+        paired_jid TEXT NOT NULL,
+        updated_at_ms INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS iris_state (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS iris_audit_ts ON iris_audit (ts_ms DESC);
+      CREATE INDEX IF NOT EXISTS iris_memory_created ON iris_memory (created_at_ms DESC);
+    `)
+  }
+
+  close(): void {
+    this.db.close()
+  }
+
+  // ---- Sessions ----
+  getSession(chatJid: string): SessionRow {
+    const row = this.db
+      .query<{
+        chat_jid: string
+        messages_json: string
+        summary: string
+        updated_at_ms: number
+      }, [string]>('SELECT * FROM iris_sessions WHERE chat_jid = ?')
+      .get(chatJid)
+    if (!row) {
+      return { chatJid, messages: [], summary: '', updatedAtMs: Date.now() }
+    }
+    let messages: ChatMessage[] = []
+    try {
+      messages = JSON.parse(row.messages_json) as ChatMessage[]
+    } catch {
+      messages = []
+    }
+    return {
+      chatJid: row.chat_jid,
+      messages,
+      summary: row.summary,
+      updatedAtMs: row.updated_at_ms
+    }
+  }
+
+  saveSession(chatJid: string, messages: readonly ChatMessage[], summary: string): void {
+    this.db
+      .query(
+        `INSERT INTO iris_sessions (chat_jid, messages_json, summary, updated_at_ms)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(chat_jid) DO UPDATE SET
+           messages_json = excluded.messages_json,
+           summary = excluded.summary,
+           updated_at_ms = excluded.updated_at_ms`
+      )
+      .run(chatJid, JSON.stringify(messages), summary, Date.now())
+  }
+
+  resetSession(chatJid: string): void {
+    this.db.query('DELETE FROM iris_sessions WHERE chat_jid = ?').run(chatJid)
+  }
+
+  wipeAll(): void {
+    this.db.exec(`
+      DELETE FROM iris_sessions;
+      DELETE FROM iris_memory;
+      DELETE FROM iris_schedules;
+      DELETE FROM iris_allowlist;
+      DELETE FROM iris_jid_map;
+      DELETE FROM iris_state;
+    `)
+  }
+
+  // ---- Long-term memory ----
+  saveMemory(text: string, tags: readonly string[] = []): number {
+    const result = this.db
+      .query('INSERT INTO iris_memory (text, tags_json, created_at_ms) VALUES (?, ?, ?)')
+      .run(text, JSON.stringify(tags), Date.now())
+    return Number(result.lastInsertRowid)
+  }
+
+  recallMemory(query: string, limit = 20): readonly MemoryRow[] {
+    const rows = this.db
+      .query<{ id: number; text: string; tags_json: string; created_at_ms: number }, [number]>(
+        'SELECT * FROM iris_memory ORDER BY created_at_ms DESC LIMIT ?'
+      )
+      .all(Math.min(Math.max(1, limit), 200))
+    const q = query.trim().toLowerCase()
+    return rows
+      .map((r) => ({
+        id: r.id,
+        text: r.text,
+        tags: JSON.parse(r.tags_json) as string[],
+        createdAtMs: r.created_at_ms
+      }))
+      .filter((r) =>
+        q.length === 0
+          ? true
+          : r.text.toLowerCase().includes(q) || r.tags.some((t) => t.toLowerCase().includes(q))
+      )
+  }
+
+  forgetMemory(id: number): boolean {
+    return this.db.query('DELETE FROM iris_memory WHERE id = ?').run(id).changes > 0
+  }
+
+  // ---- Audit JSONL + SQLite ----
+  appendAudit(entry: AuditRow): void {
+    this.db
+      .query(
+        `INSERT INTO iris_audit (ts_ms, actor, kind, action, target, allowed, detail_json)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        entry.tsMs,
+        entry.actor,
+        entry.kind,
+        entry.action,
+        entry.target,
+        entry.allowed ? 1 : 0,
+        JSON.stringify(entry.detail)
+      )
+  }
+
+  // ---- Schedules ----
+  upsertSchedule(row: ScheduleRow): void {
+    this.db
+      .query(
+        `INSERT INTO iris_schedules (id, chat_jid, cron, prompt, created_at_ms, enabled)
+         VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           cron = excluded.cron, prompt = excluded.prompt, enabled = excluded.enabled`
+      )
+      .run(row.id, row.chatJid, row.cron, row.prompt, row.createdAtMs, row.enabled ? 1 : 0)
+  }
+
+  listSchedules(chatJid?: string): readonly ScheduleRow[] {
+    const rows = chatJid
+      ? this.db
+          .query<{
+            id: string
+            chat_jid: string
+            cron: string
+            prompt: string
+            created_at_ms: number
+            enabled: number
+          }, [string]>('SELECT * FROM iris_schedules WHERE chat_jid = ?')
+          .all(chatJid)
+      : this.db
+          .query<
+            {
+              id: string
+              chat_jid: string
+              cron: string
+              prompt: string
+              created_at_ms: number
+              enabled: number
+            },
+            []
+          >('SELECT * FROM iris_schedules')
+          .all()
+    return rows.map((r) => ({
+      id: r.id,
+      chatJid: r.chat_jid,
+      cron: r.cron,
+      prompt: r.prompt,
+      createdAtMs: r.created_at_ms,
+      enabled: r.enabled === 1
+    }))
+  }
+
+  deleteSchedule(id: string): boolean {
+    return this.db.query('DELETE FROM iris_schedules WHERE id = ?').run(id).changes > 0
+  }
+
+  // ---- Allowlist ----
+  upsertAllowlist(jid: string, kind: 'pn' | 'lid', label = ''): void {
+    this.db
+      .query(
+        `INSERT INTO iris_allowlist (jid, kind, label, created_at_ms)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(jid) DO UPDATE SET label = excluded.label`
+      )
+      .run(jid, kind, label, Date.now())
+  }
+
+  listAllowlist(): readonly { readonly jid: string; readonly kind: string }[] {
+    return this.db
+      .query<{ jid: string; kind: string }, []>('SELECT jid, kind FROM iris_allowlist')
+      .all()
+  }
+
+  // ---- PN <-> LID resolution cache ----
+  linkJids(a: string, b: string): void {
+    if (!a || !b || a === b) return
+    const now = Date.now()
+    this.db
+      .query(
+        `INSERT INTO iris_jid_map (jid, paired_jid, updated_at_ms) VALUES (?, ?, ?)
+         ON CONFLICT(jid) DO UPDATE SET paired_jid = excluded.paired_jid, updated_at_ms = excluded.updated_at_ms`
+      )
+      .run(a, b, now)
+    this.db
+      .query(
+        `INSERT INTO iris_jid_map (jid, paired_jid, updated_at_ms) VALUES (?, ?, ?)
+         ON CONFLICT(jid) DO UPDATE SET paired_jid = excluded.paired_jid, updated_at_ms = excluded.updated_at_ms`
+      )
+      .run(b, a, now)
+  }
+
+  resolveJid(jid: string): string | null {
+    const row = this.db
+      .query<{ paired_jid: string }, [string]>(
+        'SELECT paired_jid FROM iris_jid_map WHERE jid = ?'
+      )
+      .get(jid)
+    return row?.paired_jid ?? null
+  }
+
+  counts(): { readonly sessions: number; readonly memories: number; readonly schedules: number } {
+    const one = (table: string): number =>
+      Number(
+        this.db.query<{ count: number }, []>(`SELECT COUNT(*) AS count FROM ${table}`).get()
+          ?.count ?? 0
+      )
+    return {
+      sessions: one('iris_sessions'),
+      memories: one('iris_memory'),
+      schedules: one('iris_schedules')
+    }
+  }
+
+  // ---- Generic state ----
+  getState(key: string): string | null {
+    return (
+      this.db.query<{ value: string }, [string]>('SELECT value FROM iris_state WHERE key = ?')
+        .get(key)?.value ?? null
+    )
+  }
+
+  setState(key: string, value: string): void {
+    this.db
+      .query(
+        `INSERT INTO iris_state (key, value) VALUES (?, ?)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value`
+      )
+      .run(key, value)
+  }
+}

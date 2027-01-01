@@ -1,0 +1,30 @@
+import type { z } from 'zod'
+import type { AuditLog } from '../security/audit'
+import type { IrisLogger } from '../log'
+import type { WhatsAppPort } from '../transport/port'
+
+export interface ToolContext {
+  readonly actor: string
+  readonly chatJid: string
+  readonly audit: AuditLog
+  readonly log: IrisLogger
+  readonly transport: WhatsAppPort
+  /** Ask the owner to confirm a destructive action in chat. */
+  readonly confirm: (description: string) => Promise<boolean>
+  /** Adapter-specific raw client (e.g. zapo WaClient), when needed. */
+  readonly raw: unknown
+  /** Resolve a recent inbound message event by its stanza id (for media download). */
+  readonly resolveMessageEvent?: (id: string) => unknown
+}
+
+export interface IrisTool<TSchema extends z.ZodTypeAny = z.ZodTypeAny> {
+  readonly name: string
+  readonly description: string
+  /** Permission tag checked against config.toolPermissions. */
+  readonly permission: string
+  readonly schema: TSchema
+  execute(
+    input: z.infer<TSchema>,
+    ctx: ToolContext
+  ): Promise<string>
+}

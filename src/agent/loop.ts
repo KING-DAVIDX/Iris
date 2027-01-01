@@ -1,0 +1,149 @@
+import type { ChatMessage as DbMessage } from '../db'
+import type { IrisLogger } from '../log'
+import { OutgoingPacer } from '../ops/pacing'
+import type { ProviderManager } from '../providers/manager'
+import type { ChatMessage as ProviderMessage, ToolCall } from '../providers/types'
+import type { AuditLog } from '../security/audit'
+import type { ToolRegistry } from '../tools/registry'
+import type { ToolContext } from '../tools/types'
+import type { WhatsAppPort } from '../transport/port'
+import type { SessionManager } from './session'
+
+export interface AgentLoopDeps {
+  readonly session: SessionManager
+  readonly providers: ProviderManager
+  readonly tools: ToolRegistry
+  readonly transport: WhatsAppPort
+  readonly pacer: OutgoingPacer
+  readonly audit: AuditLog
+  readonly log: IrisLogger
+  readonly maxRounds: number
+  readonly confirm: (description: string) => Promise<boolean>
+}
+
+export function chunkReply(text: string, limit = 3500): string[] {
+  const clean = text.trim()
+  if (!clean) return []
+  const chunks: string[] = []
+  let rest = clean
+  while (rest.length > limit) {
+    let cut = rest.lastIndexOf('\n', limit)
+    if (cut < limit * 0.5) cut = limit
+    chunks.push(rest.slice(0, cut).trim())
+    rest = rest.slice(cut).trim()
+  }
+  if (rest) chunks.push(rest)
+  return chunks
+}
+
+export class AgentLoop {
+  private readonly deps: AgentLoopDeps
+
+  constructor(deps: AgentLoopDeps) {
+    this.deps = deps
+  }
+
+  async run(actor: string, chatJid: string, userText: string): Promise<void> {
+    const {
+      session,
+      providers,
+      tools,
+      transport,
+      pacer,
+      audit,
+      log,
+      maxRounds,
+      confirm
+    } = this.deps
+
+    const messages: ProviderMessage[] = await session.buildMessages(chatJid, userText)
+    const history: DbMessage[] = [{ role: 'user', content: userText }]
+
+    await transport.sendComposing(chatJid, true).catch(() => undefined)
+    const startedAt = Date.now()
+    let progressSent = false
+    const progressTimer = setInterval(() => {
+      if (!progressSent && Date.now() - startedAt > 15_000) {
+        progressSent = true
+        void pacer.schedule(() => transport.sendText(chatJid, 'Still working on it…'))
+      }
+    }, 5_000)
+
+    const toolCtx: ToolContext = {
+      actor,
+      chatJid,
+      audit,
+      log,
+      transport,
+      confirm,
+      raw: transport.raw
+    }
+
+    try {
+      let finalText = ''
+      for (let round = 0; round < maxRounds; round++) {
+        const response = await providers.chat(messages, tools.specs())
+        const toolCalls = response.toolCalls
+        if (!toolCalls.length) {
+          finalText = response.text.trim()
+          if (finalText) {
+            history.push({ role: 'assistant', content: finalText })
+          }
+          break
+        }
+
+        const assistantMsg: ProviderMessage = {
+          role: 'assistant',
+          content: response.text,
+          toolCalls
+        }
+        messages.push(assistantMsg)
+        history.push({
+          role: 'assistant',
+          content: response.text,
+          toolCalls: toolCalls.map((c) => ({ id: c.id, name: c.name, arguments: c.arguments }))
+        })
+
+        // Parallel tool execution; both results and denials are fed back to the model.
+        const results = await Promise.all(
+          toolCalls.map((call: ToolCall) => tools.execute(call, toolCtx))
+        )
+        toolCalls.forEach((call, i) => {
+          const result = results[i] ?? 'Tool returned no result.'
+          messages.push({
+            role: 'tool',
+            toolCallId: call.id,
+            toolName: call.name,
+            content: result
+          })
+          history.push({
+            role: 'tool',
+            toolCallId: call.id,
+            toolName: call.name,
+            content: result
+          })
+        })
+      }
+
+      if (!finalText && history.length > 1) {
+        finalText = `Reached the ${maxRounds}-round tool limit. Please narrow the request.`
+      }
+      session.saveHistory(chatJid, history)
+
+      for (const chunk of chunkReply(finalText)) {
+        await pacer.schedule(() => transport.sendText(chatJid, chunk))
+      }
+      audit.record({
+        actor,
+        kind: 'agent',
+        action: 'turn',
+        target: chatJid,
+        allowed: true,
+        detail: { rounds: Math.min(maxRounds, Math.ceil(history.length / 2)), chars: finalText.length }
+      })
+    } finally {
+      clearInterval(progressTimer)
+      await transport.sendComposing(chatJid, false).catch(() => undefined)
+    }
+  }
+}
