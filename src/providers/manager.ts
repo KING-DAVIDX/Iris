@@ -8,7 +8,9 @@ import type { ChatMessage, ChatProvider, ProviderResponse, ToolSpec } from './ty
 
 const ACTIVE_MODEL_KEY = 'active_model'
 const CUSTOM_MODELS_KEY = 'custom_models'
-/** Keyless out-of-box default (per-IP limits, no signup/key). */
+/** Keyless out-of-box default (per-IP limits, no signup/key). Chat-grade only:
+ *  the free model is small and unreliable at tool calling — configure a real
+ *  provider (AI_* or IRIS_PROVIDERS_JSON) for agent/tool work. */
 export const FREELLM_MODEL = 'freellm:free-ai'
 export const FREELLM_BASE_URL = 'https://api.apisfreellm.com/v1'
 
@@ -28,8 +30,23 @@ export class ProviderManager {
     this.log = logger
   }
 
+  /** "<id>:<model>" names for every configured extra provider. */
+  private providerModels(): string[] {
+    return this.config.providers.map((p) => `${p.id}:${p.model}`)
+  }
+
+  private defaultActive(): string {
+    const preferred = this.config.env.AI_ACTIVE_MODEL.trim()
+    if (preferred) return preferred
+    // A configured real provider beats the keyless chat default.
+    const first = this.providerModels()[0]
+    if (first) return first
+    return this.config.env.AI_MODEL
+  }
+
   listModels(): ModelListing {
     const models = new Set<string>([
+      ...this.providerModels(),
       this.config.env.AI_MODEL,
       FREELLM_MODEL,
       ...this.config.env.AI_FALLBACK_MODELS
@@ -41,18 +58,17 @@ export class ProviderManager {
     } catch {
       // ignore corrupted custom model list
     }
-    for (const m of models) {
-      if (m.includes(':')) models.add(m.split(':').slice(1).join(':'))
-    }
-    const active = this.db.getState(ACTIVE_MODEL_KEY) ?? this.config.env.AI_MODEL
+    const active = this.db.getState(ACTIVE_MODEL_KEY) ?? this.defaultActive()
     return { active, models: Array.from(models) }
   }
 
   switchModel(name: string): string {
     const listing = this.listModels()
-    const match = listing.models.find(
-      (m) => m === name || m.split(':').slice(1).join(':') === name
-    )
+    const match =
+      listing.models.find((m) => m === name) ??
+      listing.models.find((m) => m.split(':').slice(1).join(':') === name) ??
+      // bare provider id, e.g. /model subq
+      listing.models.find((m) => m.split(':')[0] === name)
     if (!match) {
       throw new Error(
         `Unknown model "${name}". Available: ${listing.models.join(', ')}`
@@ -69,6 +85,15 @@ export class ProviderManager {
     const modelName = rest.length ? rest.join(':') : name
     const kind = rest.length ? prefix : e.AI_PROVIDER
 
+    const entry = this.config.providers.find((p) => p.id === kind)
+    if (entry) {
+      return new OpenAICompatibleProvider({
+        id: entry.id,
+        baseUrl: entry.baseUrl,
+        apiKey: entry.baseUrl.includes('apisfreellm.com') ? '' : entry.apiKey,
+        model: modelName
+      })
+    }
     if (kind === 'anthropic') {
       if (!e.ANTHROPIC_API_KEY) throw new Error('ANTHROPIC_API_KEY is not set')
       return new AnthropicProvider({ apiKey: e.ANTHROPIC_API_KEY, model: modelName })
@@ -101,7 +126,7 @@ export class ProviderManager {
     })
   }
 
-  /** Tries the active model first, then the configured fallback chain. */
+  /** Active first, then fallbacks, other configured providers, freellm last. */
   async chat(
     messages: readonly ChatMessage[],
     tools: readonly ToolSpec[]
@@ -110,8 +135,9 @@ export class ProviderManager {
     const ordered = [
       listing.active,
       ...this.config.env.AI_FALLBACK_MODELS,
-      ...listing.models
-    ].filter((m, i, arr) => arr.indexOf(m) === i)
+      ...this.providerModels(),
+      FREELLM_MODEL
+    ].filter((m, i, arr) => m && arr.indexOf(m) === i)
 
     let lastError: unknown
     for (const name of ordered) {

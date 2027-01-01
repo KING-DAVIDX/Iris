@@ -25,6 +25,11 @@ export interface NormalizedMessage {
   readonly isGroup: boolean
   readonly altChatJid?: string
   readonly altSenderJid?: string
+  /** JIDs @-mentioned in this message. */
+  readonly mentions?: readonly string[]
+  /** Author of the quoted message when this is a reply. */
+  readonly quotedParticipant?: string
+  readonly quotedMessageId?: string
   readonly media?: InboundMedia
   /** The raw adapter event, for raw API access when needed. */
   readonly raw: unknown
@@ -124,6 +129,8 @@ export interface WhatsAppPort {
   setPresenceAvailable(): Promise<void>
   sendReceipt(event: unknown, type?: 'read' | 'received'): Promise<void>
   downloadMedia(ref: unknown): Promise<Uint8Array>
+  /** This account's own JIDs (phone + LID), empty before pairing. */
+  ownJids(): readonly string[]
   /** Adapter-specific handle for tools that need coordinator APIs directly. */
   readonly raw: unknown
 }
@@ -139,8 +146,10 @@ export function jidKind(jid: string | undefined): JidKind {
 }
 
 export function stripDevice(jid: string): string {
-  const [base] = jid.split(':')
-  return base ?? jid
+  const at = jid.indexOf('@')
+  if (at < 0) return jid.split(':')[0] ?? jid
+  const local = (jid.slice(0, at).split(':')[0] ?? '')
+  return `${local}${jid.slice(at)}`
 }
 
 export function bareJid(jid: string): string | undefined {

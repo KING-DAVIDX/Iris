@@ -28,7 +28,11 @@ a chat message. Iris goes the other way:
   [freellm](https://api.apisfreellm.com/v1) (`free-ai`, per-IP limits, no
   signup); bring your own provider anytime
 - **Any AI provider** — OpenAI-compatible endpoints (OpenRouter, Ollama,
-  local models…), Anthropic, Gemini, with fallback chain
+  local models…), Anthropic, Gemini, with fallback chain. Add several at
+  once via `IRIS_PROVIDERS_JSON` and switch with `/model <id>`
+- **Polite in groups** — in group chats Iris only responds when
+  @-mentioned, called by name ("Iris"), or replied to; owner messages
+  meant for other people are ignored. DMs always work
 - **Yours** — persona files (`SOUL.md`, `USER.md`, `AGENTS.md`, `MEMORY.md`)
   you edit; owner identity is config, nothing hardcoded
 
@@ -81,6 +85,9 @@ OWNER_NAME=Your Name
 # AI_BASE_URL=https://openrouter.ai/api/v1
 # AI_API_KEY=sk-...
 # AI_MODEL=your-model-id
+# Several providers at once (each switchable via /model <id>):
+# IRIS_PROVIDERS_JSON=[{"id":"subq","baseUrl":"https://…/v1","apiKey":"…","model":"…"}]
+# AI_ACTIVE_MODEL=subq:your-model-id
 ```
 
 > Keyless note: freellm access is per-IP with daily limits and can be
@@ -88,6 +95,12 @@ OWNER_NAME=Your Name
 > (`https://text.pollinations.ai/openai`, model `openai-fast`) is another
 > keyless per-IP fallback — point `AI_BASE_URL`/`AI_MODEL` at it, or add
 > your own provider key for reliability.
+>
+> ⚠️ The keyless `free-ai` model is small: fine for chatting, **unreliable
+> at tool calling**. For real agent work (WhatsApp tools, skills, exec)
+> configure a tool-capable provider via `AI_*` or `IRIS_PROVIDERS_JSON` —
+> a configured provider automatically becomes the active default and
+> freellm drops to last-resort fallback.
 
 WhatsApp delivers messages under a privacy **LID** as well as your phone
 number — Iris allowlists both. If Iris ignores you, check the logs for your
@@ -123,13 +136,22 @@ Basic agent commands only — everything else is natural language.
 The agent acts through permission-gated, audit-logged tools:
 
 - **memory** — save / recall / forget long-term facts (SQLite)
-- **whatsapp_message** — send, edit, react, poll, quote, mention
-  *(building — channel, status, group and profile tools are next)*
+- **whatsapp_message** — send, reply, react, poll, revoke, pin/unpin
+- **whatsapp_channel** — info, list, post text/poll, update
+  name/description/picture, create, follow/unfollow, mute, delete
+- **whatsapp_status** — post text status, revoke, privacy, mute contacts
+- **whatsapp_group** — info, list, create, subject/description,
+  add/remove/promote/demote, leave, invite link, settings
+- **whatsapp_profile** — picture, About, display name, text status
+- **whatsapp_media** — send image/video/audio/document/sticker,
+  download inbound media
 
-Roadmap tools: `whatsapp_channel` (post, picture, name, description),
-`whatsapp_status`, `whatsapp_group`, `whatsapp_profile`, `exec`
-(allowlisted shell), `fs` (workspace sandbox), `web` (search/fetch),
-`scheduler` (agent-created cron), voice in/out via whisper/TTS hooks.
+Posting, member changes and other externally visible actions ask the
+owner to confirm in chat first.
+
+Roadmap tools: `exec` (allowlisted shell), `fs` (workspace sandbox),
+`web` (search/fetch), `scheduler` (agent-created cron), voice in/out via
+whisper/TTS hooks.
 
 **Skills** are folders with a `SKILL.md` (name, description, declared
 permissions — denied by default, granted in `iris.config.ts`). The agent

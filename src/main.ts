@@ -12,7 +12,13 @@ import { Allowlist } from './security/allowlist'
 import { AuditLog } from './security/audit'
 import { ToolRegistry } from './tools/registry'
 import { createMemoryTool } from './tools/memory'
+import { createWhatsAppChannelTool } from './tools/whatsapp/channel'
+import { createWhatsAppGroupTool } from './tools/whatsapp/group'
+import { createWhatsAppMediaTool } from './tools/whatsapp/media'
 import { createWhatsAppMessageTool } from './tools/whatsapp/message'
+import { createWhatsAppProfileTool } from './tools/whatsapp/profile'
+import { createWhatsAppStatusTool } from './tools/whatsapp/status'
+import { gateMessage } from './agent/gating'
 import { ZapoAdapter } from './transport/zapo'
 
 const BACKOFF_MIN_MS = 2_000
@@ -69,6 +75,13 @@ export class IrisRuntime {
     this.tools = new ToolRegistry(this.config)
     this.tools.register(createMemoryTool(this.db))
     this.tools.register(createWhatsAppMessageTool())
+    this.tools.register(createWhatsAppChannelTool())
+    this.tools.register(createWhatsAppStatusTool())
+    this.tools.register(createWhatsAppGroupTool())
+    this.tools.register(createWhatsAppProfileTool())
+    this.tools.register(
+      createWhatsAppMediaTool([this.config.workspaceDir, this.config.dataDir])
+    )
     this.session = new SessionManager({
       db: this.db,
       config: this.config,
@@ -138,6 +151,35 @@ export class IrisRuntime {
       })
       if (!decision.allowed) return
 
+      // Pending confirmation answers bypass group gating (owner yes/no anywhere).
+      const pendingConfirm = this.confirmations.get(this.ownerChatJid())
+      const answer = decision.text.trim().toLowerCase()
+      const isConfirmAnswer =
+        pendingConfirm !== undefined &&
+        this.isOwner(decision.actor) &&
+        (answer === 'yes' || answer === 'confirm' || answer === 'no' || answer === 'cancel')
+
+      if (!isConfirmAnswer) {
+        const gate = gateMessage({
+          isGroup: msg.isGroup,
+          text: decision.text,
+          mentions: msg.mentions,
+          quotedParticipant: msg.quotedParticipant,
+          ownJids: this.transport.ownJids()
+        })
+        if (!gate.respond) {
+          this.audit.record({
+            actor: decision.actor,
+            kind: 'access',
+            action: 'group_ignored',
+            target: msg.chatJid,
+            allowed: false,
+            detail: { via: gate.via, messageId: msg.id }
+          })
+          return
+        }
+      }
+
       void this.transport.sendReceipt(msg.raw, 'read').catch(() => undefined)
       void this.handleMessage(decision.actor, decision.text, msg.chatJid).catch((err) => {
         this.log.error({ err }, 'message handling failed')
@@ -155,16 +197,17 @@ export class IrisRuntime {
   }
 
   private async handleMessage(actor: string, text: string, chatJid: string): Promise<void> {
-    const pending = this.confirmations.get(chatJid)
-    if (pending) {
+    const confirmKey = this.confirmations.has(chatJid) ? chatJid : this.ownerChatJid()
+    const pending = this.confirmations.get(confirmKey)
+    if (pending && this.isOwner(actor)) {
       const answer = text.trim().toLowerCase()
       if (answer === 'yes' || answer === 'confirm') {
-        this.confirmations.delete(chatJid)
+        this.confirmations.delete(confirmKey)
         pending.resolve(true)
         return
       }
       if (answer === 'no' || answer === 'cancel') {
-        this.confirmations.delete(chatJid)
+        this.confirmations.delete(confirmKey)
         pending.resolve(false)
         return
       }

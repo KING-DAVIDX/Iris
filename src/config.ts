@@ -33,6 +33,12 @@ const envSchema = z.object({
     .default('auto'),
   ANTHROPIC_API_KEY: z.string().optional().default(''),
   GEMINI_API_KEY: z.string().optional().default(''),
+  // Extra OpenAI-compatible providers as JSON array:
+  // [{"id":"subq","baseUrl":"https://…/v1","apiKey":"…","model":"…"}]
+  // Each becomes switchable as "<id>:<model>" via /model. Keys stay in .env.
+  IRIS_PROVIDERS_JSON: z.string().optional().default(''),
+  // Preferred active model ("<id>:<model>") on first run / when no switch saved.
+  AI_ACTIVE_MODEL: z.string().optional().default(''),
 
   IRIS_PAIRING_NUMBER: z.string().optional().default(''),
   IRIS_SESSION_ID: z.string().min(1).optional().default('iris'),
@@ -84,6 +90,34 @@ export interface IrisConfigOverrides {
   readonly skillPermissions?: Readonly<Record<string, readonly string[]>>
 }
 
+export interface ProviderEntry {
+  readonly id: string
+  readonly baseUrl: string
+  readonly apiKey: string
+  readonly model: string
+}
+
+export function parseProvidersJson(raw: string): ProviderEntry[] {
+  const text = raw.trim()
+  if (!text) return []
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(text)
+  } catch {
+    throw new Error('IRIS_PROVIDERS_JSON is not valid JSON')
+  }
+  if (!Array.isArray(parsed)) throw new Error('IRIS_PROVIDERS_JSON must be a JSON array')
+  const out: ProviderEntry[] = []
+  for (const item of parsed) {
+    const p = item as Partial<ProviderEntry>
+    if (!p.id || !p.baseUrl || !p.model) {
+      throw new Error('IRIS_PROVIDERS_JSON entries need id, baseUrl and model')
+    }
+    out.push({ id: p.id, baseUrl: p.baseUrl, apiKey: p.apiKey ?? '', model: p.model })
+  }
+  return out
+}
+
 export interface IrisConfig {
   readonly env: IrisEnv
   readonly owner: {
@@ -104,6 +138,7 @@ export interface IrisConfig {
   readonly compactAfterMessages: number
   readonly compactKeepRecent: number
   readonly heartbeatMs: number
+  readonly providers: readonly ProviderEntry[]
   readonly outgoingMinDelayMs: number
   readonly outgoingJitterMs: number
   readonly sessionId: string
@@ -212,6 +247,7 @@ export function loadConfig(
       overrides.compactAfterMessages ?? e.IRIS_COMPACT_AFTER_MESSAGES,
     compactKeepRecent: overrides.compactKeepRecent ?? e.IRIS_COMPACT_KEEP_RECENT,
     heartbeatMs: overrides.heartbeatMs ?? e.IRIS_HEARTBEAT_MS,
+    providers: parseProvidersJson(e.IRIS_PROVIDERS_JSON),
     outgoingMinDelayMs: overrides.outgoingMinDelayMs ?? e.IRIS_OUTGOING_MIN_DELAY_MS,
     outgoingJitterMs: overrides.outgoingJitterMs ?? e.IRIS_OUTGOING_JITTER_MS,
     sessionId: e.IRIS_SESSION_ID

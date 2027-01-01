@@ -132,6 +132,17 @@ export class ZapoAdapter implements WhatsAppPort {
     return this.client
   }
 
+  ownJids(): readonly string[] {
+    try {
+      const creds = this.client.getCredentials()
+      return [creds?.meJid, creds?.meLid].filter(
+        (j): j is string => typeof j === 'string' && j.length > 0
+      ).map(stripDevice)
+    } catch {
+      return []
+    }
+  }
+
   /** Bounded cache of recent inbound message events for media tool lookups. */
   getRawEvent(id: string): WaIncomingMessageEvent | undefined {
     return this.recentEvents.get(id)
@@ -494,6 +505,7 @@ function normalizeMessage(event: WaIncomingMessageEvent): NormalizedMessage {
     }
   }
 
+  const ctx = pickContextInfo(m)
   const chatJid = stripDevice(key.remoteJid)
   const senderJid = key.fromMe
     ? (key.recipientJid ?? chatJid)
@@ -510,6 +522,9 @@ function normalizeMessage(event: WaIncomingMessageEvent): NormalizedMessage {
     isGroup: key.isGroup || jidKind(chatJid) === 'group',
     altChatJid: key.remoteJidAlt,
     altSenderJid: key.participantAlt ?? (key.fromMe ? key.recipientAlt : undefined),
+    mentions: ctx?.mentionedJid?.length ? [...ctx.mentionedJid] : undefined,
+    quotedParticipant: ctx?.participant ?? undefined,
+    quotedMessageId: ctx?.stanzaId ?? undefined,
     media,
     raw: event
   }
@@ -526,4 +541,28 @@ export function alternateJid(message: NormalizedMessage): string | undefined {
   return bareJid(message.senderJid) && message.altSenderJid
     ? stripDevice(message.altSenderJid)
     : undefined
+}
+
+interface ContextInfoLike {
+  readonly mentionedJid?: readonly string[] | null
+  readonly participant?: string | null
+  readonly stanzaId?: string | null
+}
+
+/** contextInfo lives on the first content submessage, possibly inside an envelope. */
+function pickContextInfo(message: WaIncomingMessageEvent['message']): ContextInfoLike | undefined {
+  if (!message) return undefined
+  const m = message as unknown as Record<string, unknown>
+  for (const value of Object.values(m)) {
+    if (!value || typeof value !== 'object') continue
+    const sub = value as Record<string, unknown>
+    const ctx = sub.contextInfo as ContextInfoLike | undefined
+    if (ctx && (ctx.mentionedJid?.length || ctx.participant || ctx.stanzaId)) return ctx
+    const inner = sub.message as WaIncomingMessageEvent['message'] | undefined
+    if (inner) {
+      const found = pickContextInfo(inner)
+      if (found) return found
+    }
+  }
+  return undefined
 }

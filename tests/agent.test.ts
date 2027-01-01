@@ -35,6 +35,7 @@ const fakeTransport = {
   setPresenceAvailable: async () => undefined,
   sendReceipt: async () => undefined,
   downloadMedia: async () => new Uint8Array(),
+  ownJids: () => ['15559999999@s.whatsapp.net', '999888777@lid'],
   raw: {}
 } satisfies WhatsAppPort
 
@@ -241,5 +242,70 @@ describe('keyless freellm default', () => {
     expect(listing.models).toContain('my-model')
     expect(listing.models).toContain('freellm:free-ai')
     expect(pm.switchModel('freellm:free-ai')).toBe('freellm:free-ai')
+  })
+})
+
+import { gateMessage } from '../src/agent/gating'
+import { createWhatsAppChannelTool } from '../src/tools/whatsapp/channel'
+import { createWhatsAppGroupTool } from '../src/tools/whatsapp/group'
+import { createWhatsAppMediaTool } from '../src/tools/whatsapp/media'
+import { createWhatsAppMessageTool } from '../src/tools/whatsapp/message'
+import { createWhatsAppProfileTool } from '../src/tools/whatsapp/profile'
+import { createWhatsAppStatusTool } from '../src/tools/whatsapp/status'
+
+describe('group gating', () => {
+  const own = ['15559999999@s.whatsapp.net', '999888777@lid']
+  test('DM always responds', () => {
+    expect(gateMessage({ isGroup: false, text: 'hi', ownJids: own }).respond).toBe(true)
+  })
+  test('owner group message to others ignored', () => {
+    const g = gateMessage({ isGroup: true, text: 'see you at 5', ownJids: own })
+    expect(g.respond).toBe(false)
+    expect(g.via).toBe('group_ignored')
+  })
+  test('@mention responds', () => {
+    expect(gateMessage({ isGroup: true, text: '@999888777 hi', mentions: ['999888777@lid'], ownJids: own }).via).toBe('mention')
+  })
+  test('name Iris responds, substring does not', () => {
+    expect(gateMessage({ isGroup: true, text: 'Iris, check this', ownJids: own }).via).toBe('name')
+    expect(gateMessage({ isGroup: true, text: 'irises are flowers', ownJids: own }).respond).toBe(false)
+  })
+  test('reply to Iris responds', () => {
+    expect(gateMessage({ isGroup: true, text: 'yes do it', quotedParticipant: '15559999999:3@s.whatsapp.net', ownJids: own }).via).toBe('reply')
+  })
+})
+
+describe('multi-provider config', () => {
+  test('IRIS_PROVIDERS_JSON listed, first is default active, bare id switches', () => {
+    const c = loadConfig({
+      OWNER_NUMBER: '15550000000', IRIS_DATA_DIR: dir,
+      IRIS_PROVIDERS_JSON: JSON.stringify([
+        { id: 'subq', baseUrl: 'https://api.subq.ai/v1', apiKey: 'k1', model: 'subq-savant-1.4' },
+        { id: 'apinex', baseUrl: 'https://api.apinex.bond/v1', apiKey: 'k2', model: 'free/muse-spark-1.3' }
+      ])
+    }, {})
+    const freshDb = new IrisDb(join(dir, 'providers.db'))
+    const pm = new ProviderManager(c, freshDb, logger)
+    const listing = pm.listModels()
+    expect(listing.models).toContain('subq:subq-savant-1.4')
+    expect(listing.models).toContain('apinex:free/muse-spark-1.3')
+    expect(listing.models).toContain('freellm:free-ai')
+    expect(listing.active).toBe('subq:subq-savant-1.4')
+    expect(pm.switchModel('apinex')).toBe('apinex:free/muse-spark-1.3')
+    freshDb.close()
+  })
+})
+
+describe('whatsapp tools registered', () => {
+  test('all whatsapp tools present with whatsapp permission', () => {
+    const tools = [
+      createWhatsAppMessageTool(), createWhatsAppChannelTool(), createWhatsAppStatusTool(),
+      createWhatsAppGroupTool(), createWhatsAppProfileTool(), createWhatsAppMediaTool([dir])
+    ]
+    expect(tools.map((t) => t.name)).toEqual([
+      'whatsapp_message', 'whatsapp_channel', 'whatsapp_status',
+      'whatsapp_group', 'whatsapp_profile', 'whatsapp_media'
+    ])
+    expect(tools.every((t) => t.permission === 'whatsapp')).toBe(true)
   })
 })
