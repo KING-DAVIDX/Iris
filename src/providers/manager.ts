@@ -46,6 +46,9 @@ export class ProviderManager {
   private readonly config: IrisConfig
   private readonly db: IrisDb
   private readonly log: IrisLogger
+  /** Models that failed auth/billing (401/402): skip for 10 min so fallback
+   *  chains don't burn time on dead providers every turn. */
+  private readonly deadUntil = new Map<string, number>()
 
   constructor(config: IrisConfig, db: IrisDb, logger: IrisLogger) {
     this.config = config
@@ -102,7 +105,7 @@ export class ProviderManager {
     return match
   }
 
-  private build(name: string): ChatProvider {
+  private build(name: string, timeoutMs?: number): ChatProvider {
     const e = this.config.env
     const [prefix, ...rest] = name.split(':')
     const modelName = rest.length ? rest.join(':') : name
@@ -114,16 +117,17 @@ export class ProviderManager {
         id: entry.id,
         baseUrl: entry.baseUrl,
         apiKey: entry.baseUrl.includes('apisfreellm.com') ? '' : entry.apiKey,
-        model: modelName
+        model: modelName,
+        timeoutMs
       })
     }
     if (kind === 'anthropic') {
       if (!e.ANTHROPIC_API_KEY) throw new Error('ANTHROPIC_API_KEY is not set')
-      return new AnthropicProvider({ apiKey: e.ANTHROPIC_API_KEY, model: modelName })
+      return new AnthropicProvider({ apiKey: e.ANTHROPIC_API_KEY, model: modelName, timeoutMs })
     }
     if (kind === 'gemini') {
       if (!e.GEMINI_API_KEY) throw new Error('GEMINI_API_KEY is not set')
-      return new GeminiProvider({ apiKey: e.GEMINI_API_KEY, model: modelName })
+      return new GeminiProvider({ apiKey: e.GEMINI_API_KEY, model: modelName, timeoutMs })
     }
     if (kind === 'freellm') {
       // Keyless: never send an Authorization header, even if AI_API_KEY set
@@ -132,7 +136,8 @@ export class ProviderManager {
         id: 'freellm',
         baseUrl: FREELLM_BASE_URL,
         apiKey: '',
-        model: modelName === 'freellm' ? 'free-ai' : modelName
+        model: modelName === 'freellm' ? 'free-ai' : modelName,
+        timeoutMs
       })
     }
     if (kind !== 'auto' && kind !== 'openai') {
@@ -179,9 +184,10 @@ export class ProviderManager {
       : `Describe this ${kind} for another AI that cannot see it: subjects, scene, colours, layout, any text exactly (OCR), notable details. Note uncertainty instead of guessing.${caption?` Caption from sender: ${caption}`:''}`
     let lastError: unknown
     for(const name of models){
-      for(let attempt=1;attempt<=3;attempt++){
+      for(let attempt=1;attempt<=2;attempt++){
+        if((this.deadUntil.get(name)??0)>Date.now()) break
         try{
-          const res=await this.build(name).chat([
+          const res=await this.build(name, 60_000).chat([
             {role:'system',content:'You are a precise vision describer. Output only the description, no preamble.'},
             {role:'user',content:prompt,images}
           ],[])
@@ -193,8 +199,9 @@ export class ProviderManager {
           const msg=err instanceof Error?err.message:String(err)
           const transient=/503|429|overload|timeout|aborted|ECONNRESET|fetch failed/i.test(msg)
           this.log.warn({err,model:name,attempt},'aux vision failed')
-          if(!transient||attempt===3) break
-          await new Promise(r=>setTimeout(r,attempt*6000))
+          if(/401|402/.test(msg)) this.deadUntil.set(name, Date.now()+600_000)
+          if(!transient||attempt===2) break
+          await new Promise(r=>setTimeout(r,5000))
         }
       }
     }
@@ -234,20 +241,22 @@ export class ProviderManager {
 
     let lastError: unknown
     for (const name of ordered) {
+      if ((this.deadUntil.get(name) ?? 0) > Date.now()) continue
       // Vision providers (sandbase) overload with transient 503s: retry
       // with backoff before giving up / falling to honest text-only.
-      const attempts = hasImages ? 3 : 1
+      const attempts = hasImages ? 2 : 1
       for (let attempt = 1; attempt <= attempts; attempt++) {
         try {
-          const provider = this.build(name)
+          const provider = this.build(name, hasImages ? 60_000 : undefined)
           return await provider.chat(messages, tools)
         } catch (err) {
           lastError = err
           const msg = err instanceof Error ? err.message : String(err)
           const transient = /503|429|overload|timeout|aborted|ECONNRESET|fetch failed/i.test(msg)
+          if (/401|402/.test(msg)) this.deadUntil.set(name, Date.now() + 600_000)
           this.log.warn({ err, model: name, attempt }, 'model failed')
           if (!transient || attempt === attempts) break
-          await new Promise((r) => setTimeout(r, attempt * 6000))
+          await new Promise((r) => setTimeout(r, 5000))
         }
       }
     }

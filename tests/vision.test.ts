@@ -113,3 +113,45 @@ describe('aux vision cache (Hermes-style)', () => {
     expect(direct.env.AI_VISION_MODE).toBe('direct')
   })
 })
+
+describe('vision failure bounds (no read-and-silence)', () => {
+  test('aux 503 retries bounded, dead 401 model skipped next turn', async () => {
+    const { ProviderManager } = await import('../src/providers/manager')
+    let visionHits = 0
+    let deadHits = 0
+    const server = Bun.serve({
+      port: 0,
+      fetch(req) {
+        const url = new URL(req.url)
+        if (url.pathname.startsWith('/vision')) { visionHits++; return Response.json({ error: { message: 'overloaded' } }, { status: 503 }) }
+        if (url.pathname.startsWith('/dead')) { deadHits++; return Response.json({ error: { message: 'invalid key' } }, { status: 401 }) }
+        return Response.json({ choices: [{ message: { content: 'honest reply' } }] })
+      }
+    })
+    try {
+      const dir = mkdtempSync(join(tmpdir(), 'iris-vision-fail-'))
+      const db = new IrisDb(join(dir, 'iris.db'))
+      const cfg = loadConfig({
+        OWNER_NUMBER: '15551234567',
+        AI_VISION_MODEL: 'fakevis:deepseek-v4-vision',
+        IRIS_PROVIDERS_JSON: JSON.stringify([
+          { id: 'fakevis', baseUrl: `http://127.0.0.1:${server.port}/vision/v1`, apiKey: 'x', model: 'deepseek-v4-vision' },
+          { id: 'dead', baseUrl: `http://127.0.0.1:${server.port}/dead/v1`, apiKey: 'x', model: 'some-model' },
+          { id: 'ok', baseUrl: `http://127.0.0.1:${server.port}/ok/v1`, apiKey: 'x', model: 'ok-model' }
+        ])
+      })
+      const pm = new ProviderManager(cfg, db, { warn: () => {}, info: () => {} } as never)
+      const t0 = Date.now()
+      await expect(pm.describeImages([{ mime: 'image/png', base64: 'aGk=' }], 'image')).rejects.toThrow()
+      expect(visionHits).toBeLessThanOrEqual(2)
+      expect(Date.now() - t0).toBeLessThan(20_000)
+      // text turn: dead 401 tried once, ok answers; next turn dead skipped
+      const r1 = await pm.chat([{ role: 'user', content: 'hi' }], [])
+      expect(r1.text).toContain('honest')
+      const afterFirst = deadHits
+      await pm.chat([{ role: 'user', content: 'hi again' }], [])
+      expect(deadHits).toBe(afterFirst)
+      db.close()
+    } finally { server.stop(true) }
+  }, 30_000)
+})

@@ -263,6 +263,43 @@ export class IrisRuntime {
   }
 
   private async handleInbound(actor: string, text: string, msg: { id?: string; quotedMessageId?: string; chatJid: string; isGroup?: boolean; media?: { kind: string; ref: unknown; mimetype?: string; caption?: string; fileName?: string }; raw: unknown }): Promise<void> {
+    // Typing from the start (vision/voice prep happens before the agent
+    // loop): refresh composing, progress note if prep runs long, and a
+    // guaranteed honest reply if anything throws — never read-and-silence.
+    const isMedia = msg.media?.kind === 'image' || msg.media?.kind === 'sticker'
+    let progressSent = false
+    const typingTimer = setInterval(() => {
+      void this.transport.sendComposing(msg.chatJid, true).catch(() => undefined)
+    }, 8_000)
+    const progressTimer = setTimeout(() => {
+      progressSent = true
+      void this.pacer.schedule(() => this.transport.sendText(
+        msg.chatJid,
+        isMedia ? '👀 Looking at it, one moment…' : '⏳ Still working on it…',
+        msg.isGroup ? { quote: msg.raw } : undefined
+      )).catch(() => undefined)
+    }, 20_000)
+    void progressSent
+    await this.transport.sendComposing(msg.chatJid, true).catch(() => undefined)
+    try {
+      await this.handleInboundInner(actor, text, msg)
+    } catch (err) {
+      this.log.error({ err }, 'inbound handling failed; sending fallback reply')
+      await this.pacer.schedule(() => this.transport.sendText(
+        msg.chatJid,
+        isMedia
+          ? "⚠️ I couldn't view that this time — my vision model is unavailable right now. Resend in a bit or describe it and I'll react."
+          : '⚠️ Something went wrong on my side just now. Please try again in a moment.',
+        msg.isGroup ? { quote: msg.raw } : undefined
+      )).catch(() => undefined)
+    } finally {
+      clearInterval(typingTimer)
+      clearTimeout(progressTimer)
+      await this.transport.sendComposing(msg.chatJid, false).catch(() => undefined)
+    }
+  }
+
+  private async handleInboundInner(actor: string, text: string, msg: { id?: string; quotedMessageId?: string; chatJid: string; isGroup?: boolean; media?: { kind: string; ref: unknown; mimetype?: string; caption?: string; fileName?: string }; raw: unknown }): Promise<void> {
     let finalText = text
     let images: ChatImage[] | undefined
     const isVoice = msg.media?.kind === 'audio'
@@ -293,11 +330,12 @@ export class IrisRuntime {
               ?? (await this.providers.describeImages([image], kind, text)).description
             finalText = `${visionNote({ chatJid: msg.chatJid, messageId, kind, description, filePath: null, mime: image.mime, caption: text, model: '', createdAtMs: Date.now() })}${kind === 'sticker' ? ' React naturally to its character/expression/mood, like a person would.' : ''}${text ? `\n${text}` : kind === 'image' ? '\nRespond helpfully about what you see.' : ''}`
           } catch (err) {
-            // Aux down: fall back to direct vision route rather than blind.
-            this.log.warn({ err, kind }, 'aux vision failed; direct fallback')
-            images = [image]
+            // Aux down (e.g. sandbase 503): do NOT re-run the same vision
+            // models via direct route — that doubled the wait into silence.
+            // Cache file for later quote-recovery, answer honestly as text.
+            this.log.warn({ err, kind }, 'aux vision failed; honest text reply')
             if (messageId) this.visionCache.cacheFileOnly({ chatJid: msg.chatJid, messageId, kind, image, caption: text })
-            finalText = `[${kind === 'sticker' ? 'Sticker' : 'Image'} received (${meta}) — look at the attached image.]${text ? `\n${text}` : ''}`
+            finalText = `[${kind === 'sticker' ? 'Sticker' : 'Image'} received (${meta}) but the vision model is unavailable right now. Briefly tell the user you could not view it this time and ask them to resend in a bit or describe it. Do not pretend you saw it.]${text ? `\n${text}` : ''}`
           }
         }
       } catch (err) {
