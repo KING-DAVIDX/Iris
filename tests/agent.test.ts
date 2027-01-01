@@ -220,7 +220,7 @@ describe('providers and agent loop (live HTTP against local OpenAI-compatible se
     expect(await handleCommand('/status', common)).toContain('🟢')
     expect(await handleCommand('/welcome', common)).toContain('I’m Iris')
     expect(await handleCommand('/help', common)).toContain('/welcome')
-    expect(await handleCommand('/bogus', common)).toContain('Unknown command')
+    expect(await handleCommand('/chicken', common)).toBe('❓ Unknown command /chicken — try /help')
     expect(await handleCommand('hello', common)).toBeNull()
     expect(config.owner.phoneJid).toBe('15550000000@s.whatsapp.net')
   })
@@ -301,6 +301,12 @@ describe('group gating', () => {
   })
   test('reply to Iris responds', () => {
     expect(gateMessage({ isGroup: true, text: 'yes do it', quotedParticipant: '15559999999:3@s.whatsapp.net', ownJids: own }).via).toBe('reply')
+  })
+  test('owner group commands bypass mention/reply; prompts and non-owner commands gated', () => {
+    expect(gateMessage({ isGroup: true, text: '/status', ownJids: own, isOwner: true })).toEqual({ respond: true, via: 'command' })
+    expect(gateMessage({ isGroup: true, text: '  /chicken', ownJids: own, isOwner: true }).via).toBe('command')
+    expect(gateMessage({ isGroup: true, text: 'check this', ownJids: own, isOwner: true }).respond).toBe(false)
+    expect(gateMessage({ isGroup: true, text: '/status', ownJids: own, isOwner: false }).respond).toBe(false)
   })
 })
 

@@ -9,21 +9,27 @@ export interface GateInput {
   readonly quotedParticipant?: string
   /** This account's own JIDs (phone + LID forms). */
   readonly ownJids: readonly string[]
+  /** Owner slash commands bypass group mention/reply gating. */
+  readonly isOwner?: boolean
 }
 
 export interface GateDecision {
   readonly respond: boolean
-  readonly via: 'dm' | 'mention' | 'name' | 'reply' | 'group_ignored'
+  readonly via: 'dm' | 'mention' | 'name' | 'reply' | 'command' | 'group_ignored'
 }
 
 /**
- * Group gating: in groups Iris only responds when directly addressed —
+ * Group gating: normal group prompts only respond when directly addressed —
  * @-mentioned, called by name ("Iris"), or replied to. Owner messages in a
  * group that address someone else are ignored, exactly like a human member.
+ * Owner slash commands are the exception: they work without mention/reply.
  * DMs always respond (allowlist still applies before this check).
  */
 export function gateMessage(input: GateInput): GateDecision {
   if (!input.isGroup) return { respond: true, via: 'dm' }
+  if (input.isOwner && input.text.trimStart().startsWith('/')) {
+    return { respond: true, via: 'command' }
+  }
 
   const own = new Set(input.ownJids.filter(Boolean).map((j) => stripDevice(j)))
   const isOwn = (jid: string | undefined): boolean =>

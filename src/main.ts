@@ -205,7 +205,8 @@ export class IrisRuntime {
           text: decision.text,
           mentions: msg.mentions,
           quotedParticipant: msg.quotedParticipant,
-          ownJids: this.transport.ownJids()
+          ownJids: this.transport.ownJids(),
+          isOwner: this.isOwner(decision.actor)
         })
         if (!gate.respond) {
           this.audit.record({

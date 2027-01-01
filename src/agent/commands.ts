@@ -150,6 +150,6 @@ export async function handleCommand(
       await ctx.logout()
       return '✅ 🔓 Logged out and wiped local session.'
     default:
-      return `❓ Unknown command "${cmd}". Type /help for commands.`
+      return `❓ Unknown command ${cmd} — try /help`
   }
 }

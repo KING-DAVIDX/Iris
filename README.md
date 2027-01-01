@@ -1,3 +1,9 @@
+<p align="center">
+  <img src="assets/logo.webp" alt="Iris logo" width="320" />
+</p>
+
+<p align="center"><em>Your WhatsApp, intelligently yours.</em></p>
+
 # Iris
 
 **A lean, WhatsApp-native AI agent.** OpenClaw/Hermes-class agent — sessions,
@@ -30,9 +36,10 @@ a chat message. Iris goes the other way:
 - **Any AI provider** — OpenAI-compatible endpoints (OpenRouter, Ollama,
   local models…), Anthropic, Gemini, with fallback chain. Add several at
   once via `IRIS_PROVIDERS_JSON` and switch with `/model <id>`
-- **Polite in groups** — in group chats Iris only responds when
-  @-mentioned, called by name ("Iris"), or replied to; owner messages
-  meant for other people are ignored. DMs always work
+- **Polite in groups** — in group chats Iris only responds to normal
+  prompts when @-mentioned, called by name ("Iris"), or replied to; owner
+  messages meant for other people are ignored. Owner `/commands` are the
+  exception and work in groups without a mention. DMs always work
 - **Yours** — persona files (`SOUL.md`, `USER.md`, `AGENTS.md`, `MEMORY.md`)
   you edit; owner identity is config, nothing hardcoded
 

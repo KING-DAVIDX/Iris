@@ -7,7 +7,7 @@ export function welcomeMessage(model: string): string {
     '',
     '✨ *Try me:*',
     '• Just DM me naturally — ask, plan, write, remember',
-    '• In groups, mention *Iris*, @-mention me, or reply to my message',
+    '• In groups, mention *Iris*, @-mention me, or reply to my message (owner /commands work directly)',
     '',
     '⌨️ *Commands:*',
     '🟢 /status — check I’m online',
