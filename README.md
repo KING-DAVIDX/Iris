@@ -1,3 +1,170 @@
 # Iris
-a light wieught alternative for openclaw and hermes
 
+**A lean, WhatsApp-native AI agent.** OpenClaw/Hermes-class agent — sessions,
+memory, tools, skills, multiple AI providers — without the heavy gateway.
+Single Bun process, one SQLite file, WhatsApp powers exposed to the agent as
+tools instead of bot commands.
+
+> Iris, messenger of the gods. You talk naturally — text or voice note —
+> Iris reasons, calls tools, executes, and reports back.
+
+![status](https://img.shields.io/badge/status-v0.1%20early-orange)
+![runtime](https://img.shields.io/badge/runtime-Bun-black)
+![license](https://img.shields.io/badge/license-MIT-green)
+
+## Why Iris
+
+Agent frameworks got heavy: gateways, dashboards, gigabytes of RAM to answer
+a chat message. Iris goes the other way:
+
+- **WhatsApp-first** — built on [zapo-js](https://zapo.to), a lightweight
+  TypeScript WhatsApp protocol library (zero mandatory dependencies,
+  optional Rust crypto accelerator), not a browser automation hack
+- **Bun + TypeScript** — fast startup, native TS, `bun:sqlite` built in
+- **One process, one SQLite file** — sessions, memory, audit, schedules
+- **Agent, not bot** — no `/channel-pic` feature commands; the AI uses
+  tools (WhatsApp, memory, exec, skills) and decides for itself
+- **Any AI provider** — OpenAI-compatible endpoints (OpenRouter, Ollama,
+  local models…), Anthropic, Gemini, with fallback chain
+- **Yours** — persona files (`SOUL.md`, `USER.md`, `AGENTS.md`, `MEMORY.md`)
+  you edit; owner identity is config, nothing hardcoded
+
+**Performance target:** <150 MB idle RAM, <2 s cold start.
+*(Target, not yet benchmarked — measured numbers will replace this line
+when the bench suite lands. Reproduce it yourself: `bun run bench`.)*
+
+## Quickstart
+
+Requires [Bun](https://bun.sh) ≥ 1.2.
+
+```bash
+git clone https://github.com/KING-DAVIDX/Iris
+cd Iris
+bun install
+cp .env.example .env   # fill in owner + AI provider (see Configuration)
+bun start
+```
+
+### Pairing — QR code
+
+On first start Iris prints a QR code in the terminal (and saves `qr.png`).
+On your phone: **WhatsApp → Settings → Linked devices → Link a device**,
+scan it. Session persists in SQLite; you won't scan again on restart.
+
+### Pairing — phone number code
+
+Prefer a code? Set your number in `.env` before starting:
+
+```bash
+IRIS_PAIRING_NUMBER=2348012345678   # country code, digits only
+```
+
+Iris prints an 8-character pairing code. On your phone:
+**WhatsApp → Linked devices → Link with phone number instead**, enter it.
+
+> Use a spare number if you can — see the disclaimer below.
+
+## Configuration
+
+Minimum `.env`:
+
+```bash
+OWNER_NUMBER=2348012345678        # your WhatsApp number, digits only
+OWNER_NAME=Your Name
+AI_PROVIDER=openai                # openai | anthropic | gemini
+AI_BASE_URL=https://openrouter.ai/api/v1
+AI_API_KEY=sk-...
+AI_MODEL=your-model-id
+```
+
+WhatsApp delivers messages under a privacy **LID** as well as your phone
+number — Iris allowlists both. If Iris ignores you, check the logs for your
+LID and set `OWNER_LID=...@lid`. Optional: `DELEGATE_TOKEN` lets a trusted
+second agent command Iris by including `token:<value>` in a message.
+
+Persona: copy the templates and make them yours —
+
+```bash
+cp workspace/SOUL.example.md workspace/SOUL.md
+cp workspace/USER.example.md workspace/USER.md
+cp workspace/AGENTS.example.md workspace/AGENTS.md
+cp workspace/MEMORY.example.md workspace/MEMORY.md
+```
+
+## Commands
+
+Basic agent commands only — everything else is natural language.
+
+| Command | What it does |
+|---|---|
+| `/new` | Start a fresh session |
+| `/model [name]` | List / switch AI model |
+| `/status` | Agent status, uptime |
+| `/skills` | List installed skills |
+| `/memory` | Show long-term memory |
+| `/stop` | Abort the running task |
+| `/help` | Command help |
+| `/logout` | Owner only — wipe session (asks to confirm) |
+
+## Tools & skills
+
+The agent acts through permission-gated, audit-logged tools:
+
+- **memory** — save / recall / forget long-term facts (SQLite)
+- **whatsapp_message** — send, edit, react, poll, quote, mention
+  *(building — channel, status, group and profile tools are next)*
+
+Roadmap tools: `whatsapp_channel` (post, picture, name, description),
+`whatsapp_status`, `whatsapp_group`, `whatsapp_profile`, `exec`
+(allowlisted shell), `fs` (workspace sandbox), `web` (search/fetch),
+`scheduler` (agent-created cron), voice in/out via whisper/TTS hooks.
+
+**Skills** are folders with a `SKILL.md` (name, description, declared
+permissions — denied by default, granted in `iris.config.ts`). The agent
+discovers skills by description and loads them on demand, keeping context
+lean. Skill loader is on the roadmap; `/skills` already reports what's
+installed.
+
+## Architecture
+
+```
+src/transport/   WhatsAppPort interface + zapo adapter (swappable)
+src/agent/       loop, sessions + compaction, persona, commands
+src/providers/   OpenAI-compatible, Anthropic, Gemini, fallback chain
+src/tools/       one file per tool, zod schemas, permission gate
+src/security/    allowlist (phone + LID + delegate token), audit log
+src/ops/         outgoing pacing (human-like, ban-risk aware)
+workspace/       your persona files + skills
+```
+
+Security defaults: allowlist only (everyone else ignored and logged),
+destructive actions ask for confirmation in chat, every tool call is
+audit-logged, secrets live in `.env` only, outgoing messages are paced.
+
+## Development
+
+```bash
+bun run dev        # watch mode
+bun test           # tests
+bun run typecheck  # tsc --noEmit
+```
+
+## Disclaimer
+
+Iris uses an **unofficial** WhatsApp protocol implementation. It is not
+affiliated with or endorsed by WhatsApp or Meta. Automating a WhatsApp
+account can violate WhatsApp's Terms of Service and may get the number
+restricted or banned. Use a spare number, pace your messages, and use at
+your own risk.
+
+## Author
+
+Built by **David Ajayi (King)** — a developer in Nigeria who wanted an
+agent that lives where people already are (WhatsApp), runs on a tiny box,
+and doesn't need a gateway the size of a small country to answer a message.
+Iris is that agent: clean, lean, and open for anyone to run, fork, and
+improve.
+
+## License
+
+MIT © David Ajayi
