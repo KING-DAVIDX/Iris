@@ -33,6 +33,7 @@ const VISION_PATTERNS: readonly RegExp[] = [
 
 export function isVisionModel(name: string): boolean {
   if (name.startsWith('freellm') || name === 'free-ai') return false
+  if (name.includes('apinex-deepseek')) return false // vision disabled upstream
   return VISION_PATTERNS.some((re) => re.test(name))
 }
 
@@ -195,12 +196,21 @@ export class ProviderManager {
 
     let lastError: unknown
     for (const name of ordered) {
-      try {
-        const provider = this.build(name)
-        return await provider.chat(messages, tools)
-      } catch (err) {
-        lastError = err
-        this.log.warn({ err, model: name }, 'model failed, trying next fallback')
+      // Vision providers (sandbase) overload with transient 503s: retry
+      // with backoff before giving up / falling to honest text-only.
+      const attempts = hasImages ? 3 : 1
+      for (let attempt = 1; attempt <= attempts; attempt++) {
+        try {
+          const provider = this.build(name)
+          return await provider.chat(messages, tools)
+        } catch (err) {
+          lastError = err
+          const msg = err instanceof Error ? err.message : String(err)
+          const transient = /503|429|overload|timeout|aborted|ECONNRESET|fetch failed/i.test(msg)
+          this.log.warn({ err, model: name, attempt }, 'model failed')
+          if (!transient || attempt === attempts) break
+          await new Promise((r) => setTimeout(r, attempt * 6000))
+        }
       }
     }
     // Vision providers all failed (overload/billing): still answer, honestly.

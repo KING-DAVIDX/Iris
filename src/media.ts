@@ -2,8 +2,8 @@ import { inflateSync } from 'node:zlib'
 import sharp from 'sharp'
 import type { ChatImage } from './providers/types'
 
-const MAX_IMAGE_BYTES = 4 * 1024 * 1024
-const MAX_DIMENSION = 1024
+const MAX_IMAGE_BYTES = 350 * 1024
+const MAX_DIMENSION = 768
 
 /** Normalize any inbound image/sticker (incl. animated webp first frame) to a
  *  vision-model-friendly PNG/JPEG, resized so data URIs stay small. */
