@@ -129,6 +129,7 @@ Basic agent commands only — everything else is natural language.
 | `/memory` | Show long-term memory |
 | `/stop` | Abort the running task |
 | `/help` | Command help |
+| `/welcome` | Welcome guide (also sent once to your own chat on first connect) |
 | `/logout` | Owner only — wipe session (asks to confirm) |
 
 ## Tools & skills

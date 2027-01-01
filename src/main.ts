@@ -19,6 +19,7 @@ import { createWhatsAppMessageTool } from './tools/whatsapp/message'
 import { createWhatsAppProfileTool } from './tools/whatsapp/profile'
 import { createWhatsAppStatusTool } from './tools/whatsapp/status'
 import { gateMessage } from './agent/gating'
+import { welcomeMessage } from './agent/welcome'
 import { ZapoAdapter } from './transport/zapo'
 
 const BACKOFF_MIN_MS = 2_000
@@ -114,6 +115,9 @@ export class IrisRuntime {
     t.on('connected', ({ isNewLogin }) => {
       this.reconnectAttempt = 0
       this.log.info({ isNewLogin }, 'Iris ready')
+      void this.maybeSendWelcome().catch((err) => {
+        this.log.warn({ err }, 'welcome message failed')
+      })
     })
 
     t.on('disconnected', ({ isLogout }) => {
@@ -187,6 +191,26 @@ export class IrisRuntime {
     })
   }
 
+  /** Welcome self-message once per paired account; flag in DB, no reconnect spam. */
+  private async maybeSendWelcome(): Promise<void> {
+    const selfJid = this.transport.ownJids().find((j) => j.endsWith('@s.whatsapp.net'))
+    if (!selfJid) return
+    const key = `welcome_sent:${selfJid}`
+    if (this.db.getState(key)) return
+    // small settle delay so socket is fully ready
+    await sleep(1500)
+    await this.transport.sendText(
+      selfJid,
+      welcomeMessage(this.providers.listModels().active)
+    )
+    this.db.setState(key, new Date().toISOString())
+    this.log.info('welcome self-message sent')
+    this.audit.record({
+      actor: 'system', kind: 'connection', action: 'welcome_sent',
+      target: selfJid, allowed: true, detail: {}
+    })
+  }
+
   private isOwner(actor: string): boolean {
     return (
       actor === this.config.owner.phoneJid ||
@@ -244,7 +268,7 @@ export class IrisRuntime {
 
   private async confirmForChat(chatJid: string, description: string): Promise<boolean> {
     await this.pacer.schedule(() =>
-      this.transport.sendText(chatJid, `${description}\nReply "yes" to confirm or "no" to cancel.`)
+      this.transport.sendText(chatJid, `${description}\n✅ Reply "yes" to confirm or ❌ "no" to cancel.`)
     )
     return new Promise<boolean>((resolve) => {
       const timer = setTimeout(() => {

@@ -1,5 +1,6 @@
 import type { IrisDb } from '../db'
 import type { ProviderManager } from '../providers/manager'
+import { welcomeMessage } from './welcome'
 
 export interface CommandContext {
   readonly chatJid: string
@@ -14,16 +15,18 @@ export interface CommandContext {
 }
 
 const HELP = [
-  'Iris commands:',
-  '/new — reset this chat session',
-  '/model [name] — list or switch models',
-  '/status — runtime status',
-  '/skills — list available skills',
-  '/memory [query] — search long-term memory',
-  '/stop — shut down Iris (owner only)',
-  '/logout — unpair and wipe session (owner only, requires confirmation)',
-  '/help — show this list',
-  'Anything else is sent to the AI agent.'
+  '🌿 *Iris commands*',
+  '✅ /new — fresh session',
+  '🤖 /model [name] — list or switch models',
+  '🟢 /status — runtime status',
+  '🧩 /skills — available skills',
+  '🧠 /memory <query> — search long-term memory',
+  '👋 /welcome — welcome guide',
+  '🛑 /stop — shut down Iris (owner only)',
+  '🔓 /logout — unpair + wipe (owner only)',
+  '❓ /help — this list',
+  '',
+  '💬 Anything else goes to the AI agent.'
 ].join('\n')
 
 export async function handleCommand(
@@ -39,58 +42,60 @@ export async function handleCommand(
   switch (cmd) {
     case '/help':
       return HELP
+    case '/welcome':
+      return welcomeMessage(ctx.providers.listModels().active)
     case '/new':
       ctx.db.resetSession(ctx.chatJid)
-      return 'Session cleared. Starting fresh.'
+      return '✅ *New session started.*\nFresh context — what shall we do?'
     case '/model': {
       if (!restText) {
         const listing = ctx.providers.listModels()
-        return `Active model: ${listing.active}\nAvailable: ${listing.models.join(', ')}\nSwitch with: /model <name>`
+        return `🤖 *Model*\nActive: *${listing.active}*\nAvailable: ${listing.models.join(', ')}\nSwitch: /model <name>`
       }
       try {
         const active = ctx.providers.switchModel(restText)
-        return `Switched to ${active}.`
+        return `✅ 🤖 Switched to *${active}*.`
       } catch (err) {
-        return err instanceof Error ? err.message : String(err)
+        return `⚠️ ${err instanceof Error ? err.message : String(err)}`
       }
     }
     case '/status': {
       const counts = ctx.db.counts()
       const listing = ctx.providers.listModels()
       return [
-        'Iris status: online',
-        `Model: ${listing.active}`,
-        `Sessions: ${counts.sessions}`,
-        `Memories: ${counts.memories}`,
-        `Skills: ${ctx.skills.length}`,
-        `Uptime: ${Math.floor(process.uptime())}s`,
-        `RSS: ${Math.round(process.memoryUsage().rss / 1024 / 1024)} MB`
+        '🟢 *Iris online*',
+        `🤖 Model: ${listing.active}`,
+        `💬 Sessions: ${counts.sessions}`,
+        `🧠 Memories: ${counts.memories}`,
+        `🧩 Skills: ${ctx.skills.length}`,
+        `⏱️ Uptime: ${Math.floor(process.uptime())}s`,
+        `📦 RAM: ${Math.round(process.memoryUsage().rss / 1024 / 1024)} MB`
       ].join('\n')
     }
     case '/skills':
       return ctx.skills.length
-        ? `Available skills: ${ctx.skills.join(', ')}`
-        : 'No skills installed.'
+        ? `🧩 *Skills:* ${ctx.skills.join(', ')}`
+        : '🧩 No skills installed yet.'
     case '/memory': {
-      if (!restText) return 'Usage: /memory <query>'
+      if (!restText) return '🧠 Usage: /memory <query>'
       const rows = ctx.db.recallMemory(restText, 10)
       return rows.length
-        ? rows.map((r) => `#${r.id}: ${r.text}`).join('\n')
-        : 'No matching memories.'
+        ? ['🧠 *Memories:*', ...rows.map((r) => `• #${r.id}: ${r.text}`)].join('\n')
+        : '🧠 No matching memories.'
     }
     case '/stop':
-      if (!ctx.isOwner) return 'Denied: owner only.'
-      if (!(await ctx.confirm('Shut down Iris?'))) return 'Cancelled.'
+      if (!ctx.isOwner) return '🔒 Denied: owner only.'
+      if (!(await ctx.confirm('🛑 Shut down Iris?'))) return '↩️ Cancelled.'
       ctx.stop()
-      return 'Shutting down Iris.'
+      return '🛑 Shutting down Iris. Bye for now 👋'
     case '/logout':
-      if (!ctx.isOwner) return 'Denied: owner only.'
-      if (!(await ctx.confirm('Unpair this device and wipe all Iris data?'))) {
-        return 'Cancelled.'
+      if (!ctx.isOwner) return '🔒 Denied: owner only.'
+      if (!(await ctx.confirm('🔓 Unpair this device and wipe all Iris data?'))) {
+        return '↩️ Cancelled.'
       }
       await ctx.logout()
-      return 'Logged out and wiped local session.'
+      return '✅ 🔓 Logged out and wiped local session.'
     default:
-      return `Unknown command "${cmd}". Type /help for available commands.`
+      return `❓ Unknown command "${cmd}". Type /help for commands.`
   }
 }
