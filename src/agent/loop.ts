@@ -2,7 +2,7 @@ import type { ChatMessage as DbMessage } from '../db'
 import type { IrisLogger } from '../log'
 import { OutgoingPacer } from '../ops/pacing'
 import type { ProviderManager } from '../providers/manager'
-import type { ChatMessage as ProviderMessage, ToolCall } from '../providers/types'
+import type { ChatImage, ChatMessage as ProviderMessage, ToolCall } from '../providers/types'
 import type { AuditLog } from '../security/audit'
 import type { ToolRegistry } from '../tools/registry'
 import type { ToolContext } from '../tools/types'
@@ -46,7 +46,7 @@ export class AgentLoop {
     this.deps = deps
   }
 
-  async run(actor: string, chatJid: string, userText: string, opts: { send?: boolean; quote?: unknown } = {}): Promise<string> {
+  async run(actor: string, chatJid: string, userText: string, opts: { send?: boolean; quote?: unknown; images?: readonly ChatImage[] } = {}): Promise<string> {
     const {
       session,
       providers,
@@ -59,7 +59,7 @@ export class AgentLoop {
       confirm
     } = this.deps
 
-    const messages: ProviderMessage[] = await session.buildMessages(chatJid, userText)
+    const messages: ProviderMessage[] = await session.buildMessages(chatJid, userText, opts.images)
     const history: DbMessage[] = [{ role: 'user', content: userText }]
 
     const send = opts.send !== false

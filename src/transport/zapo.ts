@@ -457,14 +457,45 @@ export class ZapoAdapter implements WhatsAppPort {
 function extractText(event: WaIncomingMessageEvent): string {
   const m = event.message
   if (!m) return ''
-  return (
+  const base =
     m.conversation ??
     m.extendedTextMessage?.text ??
     m.imageMessage?.caption ??
     m.videoMessage?.caption ??
     m.documentMessage?.caption ??
     ''
-  )
+  if (base) return base
+  // Location / contact cards have no caption; surface them as text so the
+  // agent actually receives them instead of an empty message.
+  const anyM = m as unknown as Record<string, Record<string, unknown> | undefined>
+  const loc = anyM.locationMessage ?? anyM.liveLocationMessage
+  if (loc && typeof loc.degreesLatitude === 'number') {
+    const parts = [
+      `[Location shared] ${loc.degreesLatitude}, ${loc.degreesLongitude}`,
+      loc.name ? `Name: ${loc.name}` : '',
+      loc.address ? `Address: ${loc.address}` : '',
+      `Maps: https://maps.google.com/?q=${loc.degreesLatitude},${loc.degreesLongitude}`
+    ].filter(Boolean)
+    return parts.join('\n')
+  }
+  const contact = anyM.contactMessage
+  if (contact) {
+    return `[Contact shared] ${contact.displayName ?? 'Unknown'}\n${vcardPhones(String(contact.vcard ?? ''))}`.trim()
+  }
+  const contacts = anyM.contactsArrayMessage?.contacts as
+    | Array<Record<string, unknown>>
+    | undefined
+  if (contacts?.length) {
+    return contacts
+      .map((c) => `[Contact shared] ${c.displayName ?? 'Unknown'} ${vcardPhones(String(c.vcard ?? ''))}`.trim())
+      .join('\n')
+  }
+  return ''
+}
+
+function vcardPhones(vcard: string): string {
+  const phones = [...vcard.matchAll(/^TEL[^:]*:(.+)$/gim)].map((x) => x[1]!.trim())
+  return phones.length ? `Phone: ${phones.join(', ')}` : ''
 }
 
 function normalizeMessage(event: WaIncomingMessageEvent): NormalizedMessage {
@@ -495,6 +526,7 @@ function normalizeMessage(event: WaIncomingMessageEvent): NormalizedMessage {
     media = {
       kind: 'document',
       mimetype: m.documentMessage.mimetype ?? undefined,
+      caption: m.documentMessage.caption ?? undefined,
       fileName: m.documentMessage.fileName ?? undefined,
       ref: event
     }

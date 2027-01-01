@@ -14,6 +14,28 @@ const CUSTOM_MODELS_KEY = 'custom_models'
 export const FREELLM_MODEL = 'freellm:free-ai'
 export const FREELLM_BASE_URL = 'https://api.apisfreellm.com/v1'
 
+/** Model-name patterns known to accept image input. The keyless freellm
+ *  model and text-only models (e.g. nemotron lightning, gpt-oss) are blind:
+ *  they either error on image_url or happily answer without seeing. */
+const VISION_PATTERNS: readonly RegExp[] = [
+  /deepseek-v[34]/i,
+  /muse-spark/i,
+  /gpt-4o|gpt-4\.1|gpt-5/i,
+  /claude/i,
+  /gemini/i,
+  /qwen[^/]*vl|qwen2\.5-vl|qwen3-vl/i,
+  /llama[^/]*(vision|3\.2-11b|3\.2-90b|4-)/i,
+  /pixtral|mistral-(small|medium|large)/i,
+  /glm-4v|glm-4\.5v/i,
+  /kimi-vl|moonshot-v1.*vision/i,
+  /vision/i
+]
+
+export function isVisionModel(name: string): boolean {
+  if (name.startsWith('freellm') || name === 'free-ai') return false
+  return VISION_PATTERNS.some((re) => re.test(name))
+}
+
 export interface ModelListing {
   readonly active: string
   readonly models: readonly string[]
@@ -126,18 +148,50 @@ export class ProviderManager {
     })
   }
 
-  /** Active first, then fallbacks, other configured providers, freellm last. */
+  /** Vision-capable candidates for image turns, best first. */
+  visionModels(): string[] {
+    const listing = this.listModels()
+    const pinned = this.config.env.AI_VISION_MODEL.trim()
+    const all = [
+      ...(pinned ? [pinned] : []),
+      listing.active,
+      ...this.config.env.AI_FALLBACK_MODELS,
+      ...this.providerModels(),
+      ...listing.models
+    ].filter((m, i, arr) => m && arr.indexOf(m) === i)
+    return all.filter((m) => m === pinned || isVisionModel(m))
+  }
+
+  /** Active first, then fallbacks, other configured providers, freellm last.
+   *  Image turns route ONLY to vision-capable models; blind models would
+   *  error or answer without seeing. No vision model = images stripped with
+   *  an honest note so the reply admits it cannot see. */
   async chat(
     messages: readonly ChatMessage[],
     tools: readonly ToolSpec[]
   ): Promise<ProviderResponse> {
     const listing = this.listModels()
-    const ordered = [
-      listing.active,
-      ...this.config.env.AI_FALLBACK_MODELS,
-      ...this.providerModels(),
-      FREELLM_MODEL
-    ].filter((m, i, arr) => m && arr.indexOf(m) === i)
+    const hasImages = messages.some((m) => m.images?.length)
+    if (hasImages && !this.visionModels().length) {
+      this.log.warn('image turn but no vision-capable model configured; stripping images')
+      messages = messages.map((m) =>
+        m.images?.length
+          ? {
+              ...m,
+              images: undefined,
+              content: `${m.content}\n[An image was attached but no vision-capable model is configured (set AI_VISION_MODEL). Briefly tell the user you cannot see images yet and ask them to describe it or add a vision provider.]`
+            }
+          : m
+      )
+    }
+    const ordered = hasImages && this.visionModels().length
+      ? this.visionModels()
+      : [
+          listing.active,
+          ...this.config.env.AI_FALLBACK_MODELS,
+          ...this.providerModels(),
+          FREELLM_MODEL
+        ].filter((m, i, arr) => m && arr.indexOf(m) === i)
 
     let lastError: unknown
     for (const name of ordered) {
@@ -148,6 +202,20 @@ export class ProviderManager {
         lastError = err
         this.log.warn({ err, model: name }, 'model failed, trying next fallback')
       }
+    }
+    // Vision providers all failed (overload/billing): still answer, honestly.
+    if (hasImages && this.visionModels().length) {
+      this.log.warn('all vision models failed; retrying text-only with honest note')
+      const stripped = messages.map((m) =>
+        m.images?.length
+          ? {
+              ...m,
+              images: undefined,
+              content: `${m.content}\n[An image was attached but the vision model is unavailable right now. Briefly tell the user you could not view it this time and ask them to resend in a bit or describe it.]`
+            }
+          : m
+      )
+      return this.chat(stripped, tools)
     }
     throw lastError instanceof Error
       ? lastError

@@ -58,6 +58,18 @@ export class AnthropicProvider implements ChatProvider {
             ]
           }
         }
+        if (m.images?.length) {
+          return {
+            role: m.role,
+            content: [
+              ...m.images.map((img) => ({
+                type: 'image',
+                source: { type: 'base64', media_type: img.mime, data: img.base64 }
+              })),
+              { type: 'text', text: m.content }
+            ]
+          }
+        }
         return { role: m.role, content: m.content }
       })
 

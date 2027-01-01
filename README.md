@@ -185,6 +185,14 @@ user asks for one (the `voice` tool). Owners can opt into automatic voice
 replies via `TTS_CMD` (text on stdin, audio path as last arg) and
 `IRIS_VOICE_REPLY=voice|always`; the default is `off`.
 
+**Vision + media:** images and stickers are downloaded, resized, and sent
+to a vision-capable model (auto-detected among configured providers, or pin
+one with `AI_VISION_MODEL=<id>:<model>`); captions are included and stickers
+get a natural reaction. Blind models never receive image turns — with no
+vision provider Iris says so honestly. Videos are seen via their thumbnail
+frame, text/PDF documents are extracted, and location/contact cards arrive
+as text. Voice notes use the whisper hook below.
+
 **Scheduler + heartbeat:** cron jobs via `/schedule` or the `schedule`
 tool (5-field cron or `@daily`/`@hourly`/`@weekly`, local time).
 Heartbeat reads `workspace/HEARTBEAT.md` every `IRIS_HEARTBEAT_MS` and

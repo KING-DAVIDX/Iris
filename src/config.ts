@@ -39,6 +39,9 @@ const envSchema = z.object({
   IRIS_PROVIDERS_JSON: z.string().optional().default(''),
   // Preferred active model ("<id>:<model>") on first run / when no switch saved.
   AI_ACTIVE_MODEL: z.string().optional().default(''),
+  // Vision-capable model ("<id>:<model>") for image/sticker turns. Blank =
+  // auto-detect a vision model among configured providers.
+  AI_VISION_MODEL: z.string().optional().default(''),
 
   IRIS_PAIRING_NUMBER: z.string().optional().default(''),
   IRIS_SESSION_ID: z.string().min(1).optional().default('iris'),

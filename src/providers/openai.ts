@@ -51,6 +51,18 @@ export class OpenAICompatibleProvider implements ChatProvider {
             }))
           }
         }
+        if (m.images?.length) {
+          return {
+            role: m.role,
+            content: [
+              { type: 'text', text: m.content },
+              ...m.images.map((img) => ({
+                type: 'image_url',
+                image_url: { url: `data:${img.mime};base64,${img.base64}` }
+              }))
+            ]
+          }
+        }
         return { role: m.role, content: m.content }
       })
     }

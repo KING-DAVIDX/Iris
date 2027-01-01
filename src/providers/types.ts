@@ -10,9 +10,16 @@ export interface ToolCall {
   readonly arguments: Record<string, unknown>
 }
 
+export interface ChatImage {
+  readonly mime: string
+  readonly base64: string
+}
+
 export interface ChatMessage {
   readonly role: 'system' | 'user' | 'assistant' | 'tool'
   readonly content: string
+  /** Inbound images/stickers for vision-capable models. Never persisted. */
+  readonly images?: readonly ChatImage[]
   readonly toolCallId?: string
   readonly toolName?: string
   readonly toolCalls?: readonly ToolCall[]

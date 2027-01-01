@@ -1,7 +1,7 @@
 import type { IrisConfig } from '../config'
 import type { ChatMessage, IrisDb } from '../db'
 import type { IrisLogger } from '../log'
-import type { ChatMessage as ProviderMessage } from '../providers/types'
+import type { ChatImage, ChatMessage as ProviderMessage } from '../providers/types'
 import type { ProviderManager } from '../providers/manager'
 import type { PersonaLoader } from './persona'
 
@@ -40,7 +40,8 @@ export class SessionManager {
 
   async buildMessages(
     chatJid: string,
-    userText: string
+    userText: string,
+    images?: readonly ChatImage[]
   ): Promise<ProviderMessage[]> {
     const session = this.db.getSession(chatJid)
     let messages = [...session.messages]
@@ -67,7 +68,7 @@ export class SessionManager {
     const out: ProviderMessage[] = [{ role: 'system', content: system }]
     if (summary) out.push({ role: 'system', content: `## Earlier conversation summary\n${summary}` })
     for (const m of messages) out.push(m as ProviderMessage)
-    out.push({ role: 'user', content: userText })
+    out.push({ role: 'user', content: userText, images: images?.length ? images : undefined })
     return out
   }
 

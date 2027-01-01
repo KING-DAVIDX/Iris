@@ -58,7 +58,15 @@ export class GeminiProvider implements ChatProvider {
             ]
           }
         }
-        return { role: m.role === 'assistant' ? 'model' : 'user', parts: [{ text: m.content }] }
+        return {
+          role: m.role === 'assistant' ? 'model' : 'user',
+          parts: [
+            ...(m.images ?? []).map((img) => ({
+              inlineData: { mimeType: img.mime, data: img.base64 }
+            })),
+            { text: m.content }
+          ]
+        }
       })
 
     const body: Record<string, unknown> = { contents }

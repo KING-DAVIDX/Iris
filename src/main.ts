@@ -32,6 +32,8 @@ import { createSubagentTool } from './agent/subagent'
 import { Scheduler } from './ops/scheduler'
 import { Heartbeat } from './ops/heartbeat'
 import { synthesize, transcribe, voiceConfigured } from './voice'
+import { documentText, imageMeta, toChatImage } from './media'
+import type { ChatImage } from './providers/types'
 
 const BACKOFF_MIN_MS = 2_000
 const BACKOFF_MAX_MS = 60_000
@@ -257,9 +259,49 @@ export class IrisRuntime {
     )
   }
 
-  private async handleInbound(actor: string, text: string, msg: { chatJid: string; isGroup?: boolean; media?: { kind: string; ref: unknown; mimetype?: string }; raw: unknown }): Promise<void> {
+  private async handleInbound(actor: string, text: string, msg: { chatJid: string; isGroup?: boolean; media?: { kind: string; ref: unknown; mimetype?: string; caption?: string; fileName?: string }; raw: unknown }): Promise<void> {
     let finalText = text
+    let images: ChatImage[] | undefined
     const isVoice = msg.media?.kind === 'audio'
+    const kind = msg.media?.kind
+    if (kind === 'image' || kind === 'sticker') {
+      try {
+        const bytes = await this.transport.downloadMedia(msg.raw)
+        images = [await toChatImage(bytes)]
+        const meta = await imageMeta(bytes)
+        finalText = kind === 'sticker'
+          ? `[Sticker received (${meta}) — look at the attached image and react naturally to its character/expression/mood, like a person would.${text ? ` Caption: ${text}` : ''}]`
+          : `[Image received (${meta}) — look at the attached image.]${text ? `\n${text}` : '\nDescribe what you see and respond helpfully.'}`
+      } catch (err) {
+        this.log.warn({ err, kind }, 'image download/convert failed')
+        if (!text) finalText = `[${kind === 'sticker' ? 'Sticker' : 'Image'} received but could not be downloaded. Briefly tell the user and ask them to resend or describe it.]`
+      }
+    } else if (kind === 'video') {
+      // No frame extraction pipeline; the WhatsApp jpeg thumbnail still lets
+      // a vision model see what the video shows.
+      const thumb = videoThumbnail(msg.raw)
+      if (thumb) {
+        try {
+          images = [await toChatImage(thumb)]
+          finalText = `[Video received — attached image is its thumbnail frame.]${text ? `\n${text}` : '\nSay what the video appears to show.'}`
+        } catch { /* fall through to text note */ }
+      }
+      if (!images && !text) {
+        finalText = '[Video received. You cannot watch videos yet — briefly tell the user and ask what it shows or for a screenshot.]'
+      }
+    } else if (kind === 'document') {
+      try {
+        const bytes = await this.transport.downloadMedia(msg.raw)
+        const extracted = documentText(bytes, msg.media?.mimetype, msg.media?.fileName)
+        const label = msg.media?.fileName ?? 'document'
+        finalText = extracted
+          ? `[Document received: ${label}]\n${extracted}${text ? `\nCaption: ${text}` : ''}`
+          : `[Document received: ${label} (${msg.media?.mimetype ?? 'unknown type'}). Text could not be extracted from this format — briefly tell the user.]${text ? `\n${text}` : ''}`
+      } catch (err) {
+        this.log.warn({ err }, 'document download failed')
+        if (!text) finalText = '[Document received but could not be downloaded. Briefly tell the user.]'
+      }
+    }
     if (isVoice) {
       if (voiceConfigured(this.config).stt) {
         try {
@@ -276,10 +318,10 @@ export class IrisRuntime {
       }
     }
     // Groups: always quote/tag the triggering message so replies don't get lost.
-    await this.handleMessage(actor, finalText, msg.chatJid, isVoice, msg.isGroup ? msg.raw : undefined)
+    await this.handleMessage(actor, finalText, msg.chatJid, isVoice, msg.isGroup ? msg.raw : undefined, images)
   }
 
-  private async handleMessage(actor: string, text: string, chatJid: string, wasVoice = false, quote?: unknown): Promise<void> {
+  private async handleMessage(actor: string, text: string, chatJid: string, wasVoice = false, quote?: unknown, images?: readonly ChatImage[]): Promise<void> {
     const confirmKey = this.confirmations.has(chatJid) ? chatJid : this.ownerChatJid()
     const pending = this.confirmations.get(confirmKey)
     if (pending && this.isOwner(actor)) {
@@ -325,7 +367,7 @@ export class IrisRuntime {
       return
     }
 
-    const reply = await this.agent.run(actor, chatJid, text, { quote })
+    const reply = await this.agent.run(actor, chatJid, text, { quote, images })
     const mode = this.config.env.IRIS_VOICE_REPLY
     if (reply && voiceConfigured(this.config).tts && (mode === 'always' || (mode === 'voice' && wasVoice))) {
       try {
@@ -414,6 +456,14 @@ export class IrisRuntime {
     })()
     return this.shutdownPromise
   }
+}
+
+function videoThumbnail(raw: unknown): Uint8Array | null {
+  const msg = (raw as { message?: Record<string, Record<string, unknown> | undefined> })?.message
+  const thumb = msg?.videoMessage?.jpegThumbnail
+  if (thumb instanceof Uint8Array && thumb.length) return thumb
+  if (typeof thumb === 'string' && thumb) return Buffer.from(thumb, 'base64')
+  return null
 }
 
 function chunkText(text: string, limit = 3500): string[] {
