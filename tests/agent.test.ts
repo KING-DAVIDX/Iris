@@ -17,7 +17,7 @@ import { ToolRegistry } from '../src/tools/registry'
 import { createMemoryTool } from '../src/tools/memory'
 import type { WhatsAppPort } from '../src/transport/port'
 
-const sent: Array<{ to: string; text: string }> = []
+const sent: Array<{ to: string; text: string; options?: { quote?: unknown } }> = []
 let callCount = 0
 let server: ReturnType<typeof Bun.serve>
 
@@ -27,8 +27,8 @@ const fakeTransport = {
   disconnect: async () => undefined,
   logout: async () => undefined,
   on: () => () => undefined,
-  sendText: async (to: string, text: string) => {
-    sent.push({ to, text })
+  sendText: async (to: string, text: string, options?: { quote?: unknown }) => {
+    sent.push({ to, text, options })
     return 'msg_id'
   },
   sendComposing: async () => undefined,
@@ -162,6 +162,17 @@ describe('providers and agent loop (live HTTP against local OpenAI-compatible se
     expect(sent.some((m) => m.text === 'ack: remember this')).toBe(true)
     expect(db.recallMemory('concise')).toHaveLength(1)
     expect(db.getSession('15550000000@s.whatsapp.net').messages.length).toBeGreaterThan(1)
+  })
+
+  test('group reply quotes triggering message; DM does not', async () => {
+    sent.length = 0
+    const { agent } = makeRuntime()
+    const quote = { key: { id: 'trigger1' } }
+    await agent.run('15550000000@s.whatsapp.net', '120363@g.us', 'hello group', { quote })
+    expect(sent.at(-1)?.options?.quote).toBe(quote)
+    sent.length = 0
+    await agent.run('15550000000@s.whatsapp.net', '15550000000@s.whatsapp.net', 'hello dm')
+    expect(sent.at(-1)?.options).toBeUndefined()
   })
 
   test('denied tool is fed back to the model', async () => {

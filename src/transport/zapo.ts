@@ -14,6 +14,7 @@ import {
   type WaSendMessageOptions,
   type WaSendMessageContent
 } from 'zapo-js'
+import { toWhatsApp } from '../agent/format'
 import type { IrisConfig } from '../config'
 import { digitsOnly } from '../config'
 import type { IrisLogger } from '../log'
@@ -418,7 +419,7 @@ export class ZapoAdapter implements WhatsAppPort {
     const sendOptions: WaSendMessageOptions | undefined = options?.quote
       ? { quote: options.quote as WaSendMessageOptions['quote'] }
       : undefined
-    const content: WaSendMessageContent = { type: 'text', text }
+    const content: WaSendMessageContent = { type: 'text', text: toWhatsApp(text) }
     const result: WaMessagePublishResult = await this.client.message.send(
       to,
       content,

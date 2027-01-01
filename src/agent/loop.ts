@@ -46,7 +46,7 @@ export class AgentLoop {
     this.deps = deps
   }
 
-  async run(actor: string, chatJid: string, userText: string, opts: { send?: boolean } = {}): Promise<string> {
+  async run(actor: string, chatJid: string, userText: string, opts: { send?: boolean; quote?: unknown } = {}): Promise<string> {
     const {
       session,
       providers,
@@ -69,7 +69,7 @@ export class AgentLoop {
     const progressTimer = setInterval(() => {
       if (!progressSent && Date.now() - startedAt > 15_000) {
         progressSent = true
-        if (send) void pacer.schedule(() => transport.sendText(chatJid, 'Still working on it…'))
+        if (send) void pacer.schedule(() => transport.sendText(chatJid, 'Still working on it…', opts.quote ? { quote: opts.quote } : undefined))
       }
     }, 5_000)
 
@@ -136,8 +136,13 @@ export class AgentLoop {
       }
       session.saveHistory(chatJid, history)
 
-      if (send) for (const chunk of chunkReply(finalText)) {
-        await pacer.schedule(() => transport.sendText(chatJid, chunk))
+      if (send) {
+        const chunks = chunkReply(finalText)
+        for (const [i, chunk] of chunks.entries()) {
+          // Quote/tag the triggering message on the first chunk (groups).
+          const options = i === 0 && opts.quote ? { quote: opts.quote } : undefined
+          await pacer.schedule(() => transport.sendText(chatJid, chunk, options))
+        }
       }
       audit.record({
         actor,

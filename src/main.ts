@@ -257,7 +257,7 @@ export class IrisRuntime {
     )
   }
 
-  private async handleInbound(actor: string, text: string, msg: { chatJid: string; media?: { kind: string; ref: unknown; mimetype?: string }; raw: unknown }): Promise<void> {
+  private async handleInbound(actor: string, text: string, msg: { chatJid: string; isGroup?: boolean; media?: { kind: string; ref: unknown; mimetype?: string }; raw: unknown }): Promise<void> {
     let finalText = text
     const isVoice = msg.media?.kind === 'audio'
     if (isVoice) {
@@ -275,10 +275,11 @@ export class IrisRuntime {
         finalText = '[Voice note received. Voice transcription is not configured yet (WHISPER_CMD) — tell owner briefly and ask for text.]'
       }
     }
-    await this.handleMessage(actor, finalText, msg.chatJid, isVoice)
+    // Groups: always quote/tag the triggering message so replies don't get lost.
+    await this.handleMessage(actor, finalText, msg.chatJid, isVoice, msg.isGroup ? msg.raw : undefined)
   }
 
-  private async handleMessage(actor: string, text: string, chatJid: string, wasVoice = false): Promise<void> {
+  private async handleMessage(actor: string, text: string, chatJid: string, wasVoice = false, quote?: unknown): Promise<void> {
     const confirmKey = this.confirmations.has(chatJid) ? chatJid : this.ownerChatJid()
     const pending = this.confirmations.get(confirmKey)
     if (pending && this.isOwner(actor)) {
@@ -316,13 +317,15 @@ export class IrisRuntime {
       }
     })
     if (commandReply !== null) {
-      for (const chunk of chunkText(commandReply)) {
-        await this.pacer.schedule(() => this.transport.sendText(chatJid, chunk))
+      const chunks = chunkText(commandReply)
+      for (const [i, chunk] of chunks.entries()) {
+        const options = i === 0 && quote ? { quote } : undefined
+        await this.pacer.schedule(() => this.transport.sendText(chatJid, chunk, options))
       }
       return
     }
 
-    const reply = await this.agent.run(actor, chatJid, text)
+    const reply = await this.agent.run(actor, chatJid, text, { quote })
     const mode = this.config.env.IRIS_VOICE_REPLY
     if (reply && voiceConfigured(this.config).tts && (mode === 'always' || (mode === 'voice' && wasVoice))) {
       try {

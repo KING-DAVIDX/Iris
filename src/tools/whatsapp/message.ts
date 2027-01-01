@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { toWhatsApp } from '../../agent/format'
 import type { WaSendMessageContent, WaSendMessageOptions } from 'zapo-js'
 import type { IrisTool, ToolContext } from '../types'
 import { requireConfirm, wa } from './helpers'
@@ -40,12 +41,12 @@ export function createWhatsAppMessageTool(): IrisTool<typeof inputSchema> {
       switch (input.action) {
         case 'send': {
           if (!input.text) return 'text is required for send.'
-          const res = await client.message.send(input.to, input.text, sendOpts)
+          const res = await client.message.send(input.to, toWhatsApp(input.text), sendOpts)
           return `Sent message ${res.id ?? ''} to ${input.to}.`
         }
         case 'reply': {
           if (!input.text || !input.messageId) return 'text and messageId are required for reply.'
-          const content: WaSendMessageContent = { type: 'text', text: input.text }
+          const content: WaSendMessageContent = { type: 'text', text: toWhatsApp(input.text) }
           const res = await client.message.send(input.to, content, sendOpts)
           return `Replied with message ${res.id ?? ''}.`
         }
