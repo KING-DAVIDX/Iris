@@ -58,3 +58,58 @@ describe('document text', () => {
     expect(text).toContain('Second')
   })
 })
+
+import { mkdtempSync, existsSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { IrisDb } from '../src/db'
+import { VisionCache, rawMediaKind, visionNote } from '../src/vision-cache'
+import { loadConfig } from '../src/config'
+
+describe('aux vision cache (Hermes-style)', () => {
+  test('describe caches description+file, quote lookup reuses, no re-describe', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'iris-vision-'))
+    const db = new IrisDb(join(dir, 'iris.db'))
+    let calls = 0
+    const providers = {
+      describeImages: async () => { calls++; return { description: 'a laughing cat sticker, text HAHA', model: 'fake:vision' } }
+    } as never
+    const log = { warn: () => {}, info: () => {} } as never
+    const cache = new VisionCache(db, dir, providers, log)
+    const image = { mime: 'image/png', base64: Buffer.from('pngbytes').toString('base64') }
+    const row = await cache.describeAndCache({ chatJid: '1@g.us', messageId: 'ABC123', kind: 'sticker', image })
+    expect(row.description).toContain('laughing cat')
+    expect(row.filePath && existsSync(row.filePath)).toBe(true)
+    // quote/reply recovery by message id (even other chat fallback)
+    const found = cache.get('1@g.us', 'ABC123')
+    expect(found?.description).toContain('HAHA')
+    expect(cache.loadFile(found!)?.base64).toBe(image.base64)
+    expect(visionNote(found!)).toContain('Sticker vision description')
+    const again = await cache.describeAndCache({ chatJid: '1@g.us', messageId: 'ABC123', kind: 'sticker', image })
+    expect(again.description).toBe(row.description)
+    expect(calls).toBe(1)
+    db.close()
+  })
+
+  test('file-only cache then describe on quote', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'iris-vision-'))
+    const db = new IrisDb(join(dir, 'iris.db'))
+    const providers = { describeImages: async () => ({ description: 'red circle', model: 'fake' }) } as never
+    const cache = new VisionCache(db, dir, providers, { warn: () => {} } as never)
+    const image = { mime: 'image/jpeg', base64: Buffer.from('jpg').toString('base64') }
+    cache.cacheFileOnly({ chatJid: 'c', messageId: 'M1', kind: 'image', image })
+    expect(cache.get('c', 'M1')?.description).toBe('')
+    const row = await cache.describeAndCache({ chatJid: 'c', messageId: 'M1', kind: 'image', image: cache.loadFile(cache.get('c', 'M1')!)! })
+    expect(row.description).toBe('red circle')
+    db.close()
+  })
+
+  test('rawMediaKind + vision mode config default aux', () => {
+    expect(rawMediaKind({ message: { stickerMessage: {} } })).toBe('sticker')
+    expect(rawMediaKind({ message: { conversation: 'hi' } })).toBeNull()
+    const cfg = loadConfig({ OWNER_NUMBER: '15551234567' })
+    expect(cfg.env.AI_VISION_MODE).toBe('aux')
+    const direct = loadConfig({ OWNER_NUMBER: '15551234567', AI_VISION_MODE: 'direct' })
+    expect(direct.env.AI_VISION_MODE).toBe('direct')
+  })
+})

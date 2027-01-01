@@ -4,7 +4,7 @@ import type { IrisLogger } from '../log'
 import { AnthropicProvider } from './anthropic'
 import { GeminiProvider } from './gemini'
 import { OpenAICompatibleProvider } from './openai'
-import type { ChatMessage, ChatProvider, ProviderResponse, ToolSpec } from './types'
+import type { ChatImage, ChatMessage, ChatProvider, ProviderResponse, ToolSpec } from './types'
 
 const ACTIVE_MODEL_KEY = 'active_model'
 const CUSTOM_MODELS_KEY = 'custom_models'
@@ -161,6 +161,44 @@ export class ProviderManager {
       ...listing.models
     ].filter((m, i, arr) => m && arr.indexOf(m) === i)
     return all.filter((m) => m === pinned || isVisionModel(m))
+  }
+
+  activeIsVision(): boolean {
+    const active=this.listModels().active
+    return active===this.config.env.AI_VISION_MODEL.trim() || isVisionModel(active)
+  }
+
+  /** Auxiliary vision pass (Hermes-style): a vision model describes the
+   *  image/sticker once; the description is cached and injected as text
+   *  into the main model, so text-only mains + follow-ups remember it. */
+  async describeImages(images: readonly ChatImage[], kind: string, caption = ''): Promise<{description:string;model:string}> {
+    const models=this.visionModels()
+    if(!models.length) throw new Error('no vision-capable model configured')
+    const prompt = kind==='sticker'
+      ? 'Describe this WhatsApp sticker for another AI that cannot see it: character/subject, expression, mood, pose, colours, any text (exact), style. Note uncertainty instead of guessing identity.'
+      : `Describe this ${kind} for another AI that cannot see it: subjects, scene, colours, layout, any text exactly (OCR), notable details. Note uncertainty instead of guessing.${caption?` Caption from sender: ${caption}`:''}`
+    let lastError: unknown
+    for(const name of models){
+      for(let attempt=1;attempt<=3;attempt++){
+        try{
+          const res=await this.build(name).chat([
+            {role:'system',content:'You are a precise vision describer. Output only the description, no preamble.'},
+            {role:'user',content:prompt,images}
+          ],[])
+          const description=res.text.trim()
+          if(description) return {description:description.slice(0,4000),model:name}
+          throw new Error('empty vision description')
+        }catch(err){
+          lastError=err
+          const msg=err instanceof Error?err.message:String(err)
+          const transient=/503|429|overload|timeout|aborted|ECONNRESET|fetch failed/i.test(msg)
+          this.log.warn({err,model:name,attempt},'aux vision failed')
+          if(!transient||attempt===3) break
+          await new Promise(r=>setTimeout(r,attempt*6000))
+        }
+      }
+    }
+    throw lastError instanceof Error?lastError:new Error('aux vision failed')
   }
 
   /** Active first, then fallbacks, other configured providers, freellm last.

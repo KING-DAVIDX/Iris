@@ -185,11 +185,17 @@ user asks for one (the `voice` tool). Owners can opt into automatic voice
 replies via `TTS_CMD` (text on stdin, audio path as last arg) and
 `IRIS_VOICE_REPLY=voice|always`; the default is `off`.
 
-**Vision + media:** images and stickers are downloaded, resized, and sent
-to a vision-capable model (auto-detected among configured providers, or pin
-one with `AI_VISION_MODEL=<id>:<model>`); captions are included and stickers
-get a natural reaction. Blind models never receive image turns — with no
-vision provider Iris says so honestly. Videos are seen via their thumbnail
+**Vision + media (Hermes-style):** images and stickers are downloaded and
+resized. Default `AI_VISION_MODE=aux`: an auxiliary vision model
+(auto-detected, or pin `AI_VISION_MODEL=<id>:<model>`) describes it once;
+the description + file are cached (`data/media/`, SQLite, 30 days) and
+injected as text into the main model, so text-only mains work and
+follow-ups remember it. Quoting/replying to an earlier image or sticker
+recovers the cached description (or re-describes the cached/recent file).
+`AI_VISION_MODE=direct` sends image bytes straight to a vision-capable
+main model; `auto` = direct when the active model can see, else aux.
+Captions included, stickers get a natural reaction; with no vision
+provider Iris says so honestly. Videos are seen via their thumbnail
 frame, text/PDF documents are extracted, and location/contact cards arrive
 as text. Voice notes use the whisper hook below.
 

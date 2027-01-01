@@ -51,6 +51,18 @@ export interface ScheduleRow {
   readonly lastRunMs?: number | null
 }
 
+export interface MediaCacheRow {
+  readonly chatJid: string
+  readonly messageId: string
+  readonly kind: string
+  readonly description: string
+  readonly filePath: string | null
+  readonly mime: string | null
+  readonly caption: string
+  readonly model: string
+  readonly createdAtMs: number
+}
+
 export class IrisDb {
   private readonly db: Database
 
@@ -108,6 +120,19 @@ export class IrisDb {
         key TEXT PRIMARY KEY,
         value TEXT NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS iris_media_cache (
+        chat_jid TEXT NOT NULL,
+        message_id TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        description TEXT NOT NULL DEFAULT '',
+        file_path TEXT,
+        mime TEXT,
+        caption TEXT NOT NULL DEFAULT '',
+        model TEXT NOT NULL DEFAULT '',
+        created_at_ms INTEGER NOT NULL,
+        PRIMARY KEY (chat_jid, message_id)
+      );
+      CREATE INDEX IF NOT EXISTS iris_media_cache_created ON iris_media_cache (created_at_ms DESC);
       CREATE INDEX IF NOT EXISTS iris_audit_ts ON iris_audit (ts_ms DESC);
       CREATE INDEX IF NOT EXISTS iris_memory_created ON iris_memory (created_at_ms DESC);
     `)
@@ -171,6 +196,7 @@ export class IrisDb {
       DELETE FROM iris_allowlist;
       DELETE FROM iris_jid_map;
       DELETE FROM iris_state;
+      DELETE FROM iris_media_cache;
     `)
   }
 
@@ -322,6 +348,38 @@ export class IrisDb {
       )
       .get(jid)
     return row?.paired_jid ?? null
+  }
+
+  // ---- Vision media cache (Hermes-style auxiliary descriptions) ----
+  saveMediaCache(row: MediaCacheRow): void {
+    this.db.query(`INSERT INTO iris_media_cache
+      (chat_jid,message_id,kind,description,file_path,mime,caption,model,created_at_ms)
+      VALUES (?,?,?,?,?,?,?,?,?)
+      ON CONFLICT(chat_jid,message_id) DO UPDATE SET
+        kind=excluded.kind, description=excluded.description,
+        file_path=excluded.file_path, mime=excluded.mime,
+        caption=excluded.caption, model=excluded.model,
+        created_at_ms=excluded.created_at_ms`)
+      .run(row.chatJid,row.messageId,row.kind,row.description,row.filePath,row.mime,row.caption,row.model,row.createdAtMs)
+  }
+
+  getMediaCache(chatJid: string, messageId: string): MediaCacheRow | null {
+    const r=this.db.query<any,[string,string]>('SELECT * FROM iris_media_cache WHERE chat_jid=? AND message_id=?').get(chatJid,messageId)
+      ?? this.db.query<any,[string]>('SELECT * FROM iris_media_cache WHERE message_id=? ORDER BY created_at_ms DESC LIMIT 1').get(messageId)
+    if(!r) return null
+    return {chatJid:r.chat_jid,messageId:r.message_id,kind:r.kind,description:r.description,filePath:r.file_path,mime:r.mime,caption:r.caption,model:r.model,createdAtMs:r.created_at_ms}
+  }
+
+  /** Drop cache rows older than maxAgeMs / beyond keep newest; returns file paths to delete. */
+  pruneMediaCache(maxAgeMs: number, keep = 500): string[] {
+    const cutoff=Date.now()-maxAgeMs
+    const rows=this.db.query<{chat_jid:string;message_id:string;file_path:string|null},[number,number]>(
+      `SELECT chat_jid,message_id,file_path FROM iris_media_cache
+       WHERE created_at_ms < ? OR rowid NOT IN
+         (SELECT rowid FROM iris_media_cache ORDER BY created_at_ms DESC LIMIT ?)`)
+      .all(cutoff,keep)
+    for(const r of rows) this.db.query('DELETE FROM iris_media_cache WHERE chat_jid=? AND message_id=?').run(r.chat_jid,r.message_id)
+    return rows.map(r=>r.file_path).filter((x):x is string=>!!x)
   }
 
   counts(): { readonly sessions: number; readonly memories: number; readonly schedules: number } {

@@ -42,6 +42,11 @@ const envSchema = z.object({
   // Vision-capable model ("<id>:<model>") for image/sticker turns. Blank =
   // auto-detect a vision model among configured providers.
   AI_VISION_MODEL: z.string().optional().default(''),
+  // aux = auxiliary vision model describes image, description cached + fed
+  // to main model (Hermes-style, follow-ups remember). direct = image bytes
+  // go straight to a vision-capable main model. auto = direct if active
+  // model can see, else aux.
+  AI_VISION_MODE: z.enum(['aux','direct','auto']).optional().default('aux'),
 
   IRIS_PAIRING_NUMBER: z.string().optional().default(''),
   IRIS_SESSION_ID: z.string().min(1).optional().default('iris'),

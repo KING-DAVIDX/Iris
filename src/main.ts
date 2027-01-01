@@ -34,6 +34,7 @@ import { Heartbeat } from './ops/heartbeat'
 import { synthesize, transcribe, voiceConfigured } from './voice'
 import { documentText, imageMeta, toChatImage } from './media'
 import type { ChatImage } from './providers/types'
+import { VisionCache, rawMediaKind, visionNote } from './vision-cache'
 
 const BACKOFF_MIN_MS = 2_000
 const BACKOFF_MAX_MS = 60_000
@@ -64,6 +65,7 @@ export class IrisRuntime {
   readonly skills: SkillLoader
   readonly scheduler: Scheduler
   readonly heartbeat: Heartbeat
+  readonly visionCache: VisionCache
   private healthServer: ReturnType<typeof Bun.serve> | null = null
 
   private running = false
@@ -140,6 +142,7 @@ export class IrisRuntime {
       (prompt) => this.agent.run(this.ownerChatJid(), this.ownerChatJid(), prompt, { send: false }),
       async (text) => { await this.pacer.schedule(() => this.transport.sendText(this.ownerChatJid(), text)) }
     )
+    this.visionCache = new VisionCache(this.db, this.config.dataDir, this.providers, this.log)
     this.bindTransport()
   }
 
@@ -259,7 +262,7 @@ export class IrisRuntime {
     )
   }
 
-  private async handleInbound(actor: string, text: string, msg: { chatJid: string; isGroup?: boolean; media?: { kind: string; ref: unknown; mimetype?: string; caption?: string; fileName?: string }; raw: unknown }): Promise<void> {
+  private async handleInbound(actor: string, text: string, msg: { id?: string; quotedMessageId?: string; chatJid: string; isGroup?: boolean; media?: { kind: string; ref: unknown; mimetype?: string; caption?: string; fileName?: string }; raw: unknown }): Promise<void> {
     let finalText = text
     let images: ChatImage[] | undefined
     const isVoice = msg.media?.kind === 'audio'
@@ -267,11 +270,36 @@ export class IrisRuntime {
     if (kind === 'image' || kind === 'sticker') {
       try {
         const bytes = await this.transport.downloadMedia(msg.raw)
-        images = [await toChatImage(bytes)]
+        const image = await toChatImage(bytes)
         const meta = await imageMeta(bytes)
-        finalText = kind === 'sticker'
-          ? `[Sticker received (${meta}) — look at the attached image and react naturally to its character/expression/mood, like a person would.${text ? ` Caption: ${text}` : ''}]`
-          : `[Image received (${meta}) — look at the attached image.]${text ? `\n${text}` : '\nDescribe what you see and respond helpfully.'}`
+        const messageId = msg.id ?? ''
+        const mode = this.config.env.AI_VISION_MODE
+        const direct = mode === 'direct' || (mode === 'auto' && this.providers.activeIsVision())
+        if (direct) {
+          images = [image]
+          if (messageId) this.visionCache.cacheFileOnly({ chatJid: msg.chatJid, messageId, kind, image, caption: text })
+          finalText = kind === 'sticker'
+            ? `[Sticker received (${meta}) — look at the attached image and react naturally to its character/expression/mood, like a person would.${text ? ` Caption: ${text}` : ''}]`
+            : `[Image received (${meta}) — look at the attached image.]${text ? `\n${text}` : '\nDescribe what you see and respond helpfully.'}`
+        } else {
+          // Hermes-style aux: vision model describes once, description is
+          // cached + injected as text so the main model and follow-ups
+          // in this session remember the image/sticker.
+          try {
+            const row = messageId
+              ? await this.visionCache.describeAndCache({ chatJid: msg.chatJid, messageId, kind, image, caption: text })
+              : null
+            const description = row?.description
+              ?? (await this.providers.describeImages([image], kind, text)).description
+            finalText = `${visionNote({ chatJid: msg.chatJid, messageId, kind, description, filePath: null, mime: image.mime, caption: text, model: '', createdAtMs: Date.now() })}${kind === 'sticker' ? ' React naturally to its character/expression/mood, like a person would.' : ''}${text ? `\n${text}` : kind === 'image' ? '\nRespond helpfully about what you see.' : ''}`
+          } catch (err) {
+            // Aux down: fall back to direct vision route rather than blind.
+            this.log.warn({ err, kind }, 'aux vision failed; direct fallback')
+            images = [image]
+            if (messageId) this.visionCache.cacheFileOnly({ chatJid: msg.chatJid, messageId, kind, image, caption: text })
+            finalText = `[${kind === 'sticker' ? 'Sticker' : 'Image'} received (${meta}) — look at the attached image.]${text ? `\n${text}` : ''}`
+          }
+        }
       } catch (err) {
         this.log.warn({ err, kind }, 'image download/convert failed')
         if (!text) finalText = `[${kind === 'sticker' ? 'Sticker' : 'Image'} received but could not be downloaded. Briefly tell the user and ask them to resend or describe it.]`
@@ -282,7 +310,9 @@ export class IrisRuntime {
       const thumb = videoThumbnail(msg.raw)
       if (thumb) {
         try {
-          images = [await toChatImage(thumb)]
+          const thumbImage = await toChatImage(thumb)
+          images = [thumbImage]
+          if (msg.id) this.visionCache.cacheFileOnly({ chatJid: msg.chatJid, messageId: msg.id, kind: 'video', image: thumbImage, caption: text })
           finalText = `[Video received — attached image is its thumbnail frame.]${text ? `\n${text}` : '\nSay what the video appears to show.'}`
         } catch { /* fall through to text note */ }
       }
@@ -317,8 +347,44 @@ export class IrisRuntime {
         finalText = '[Voice note received. Voice transcription is not configured yet (WHISPER_CMD) — tell owner briefly and ask for text.]'
       }
     }
+    // Quote/reply to an earlier image/sticker: recover cached vision
+    // description (or cached/recent file -> describe now) and inject it.
+    if (msg.quotedMessageId && kind !== 'image' && kind !== 'sticker') {
+      const note = await this.recoverQuotedVision(msg.chatJid, msg.quotedMessageId).catch((err) => {
+        this.log.warn({ err }, 'quoted vision recovery failed')
+        return null
+      })
+      if (note) finalText = `${note}\n${finalText}`
+    }
     // Groups: always quote/tag the triggering message so replies don't get lost.
     await this.handleMessage(actor, finalText, msg.chatJid, isVoice, msg.isGroup ? msg.raw : undefined, images)
+  }
+
+  private async recoverQuotedVision(chatJid: string, quotedMessageId: string): Promise<string | null> {
+    const cached = this.visionCache.get(chatJid, quotedMessageId)
+    if (cached?.description) return `[Quoted message] ${visionNote(cached)}`
+    // Cached file but no description yet (direct mode / aux was down).
+    const cachedImage = cached ? this.visionCache.loadFile(cached) : null
+    if (cached && cachedImage) {
+      const row = await this.visionCache.describeAndCache({
+        chatJid, messageId: quotedMessageId, kind: cached.kind, image: cachedImage, caption: cached.caption
+      })
+      return `[Quoted message] ${visionNote(row)}`
+    }
+    // Recent raw event still in transport cache: download + describe.
+    const raw = this.transport.getRawEvent(quotedMessageId)
+    const qkind = raw ? rawMediaKind(raw) : null
+    if (raw && qkind) {
+      const bytes = qkind === 'video' ? videoThumbnail(raw) : await this.transport.downloadMedia(raw)
+      if (bytes) {
+        const image = await toChatImage(bytes)
+        const row = await this.visionCache.describeAndCache({
+          chatJid, messageId: quotedMessageId, kind: qkind, image
+        })
+        return `[Quoted message] ${visionNote(row)}`
+      }
+    }
+    return null
   }
 
   private async handleMessage(actor: string, text: string, chatJid: string, wasVoice = false, quote?: unknown, images?: readonly ChatImage[]): Promise<void> {
