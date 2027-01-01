@@ -19,6 +19,8 @@ export interface AgentLoopDeps {
   readonly log: IrisLogger
   readonly maxRounds: number
   readonly confirm: (description: string) => Promise<boolean>
+  /** Resolve a recent inbound message event by stanza id (media download). */
+  readonly resolveMessageEvent?: (id: string) => unknown
 }
 
 export function chunkReply(text: string, limit = 3500): string[] {
@@ -76,7 +78,8 @@ export class AgentLoop {
       log,
       transport,
       confirm,
-      raw: transport.raw
+      raw: transport.raw,
+      resolveMessageEvent: this.deps.resolveMessageEvent
     }
 
     try {

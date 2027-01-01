@@ -12,6 +12,7 @@ import { Allowlist } from './security/allowlist'
 import { AuditLog } from './security/audit'
 import { ToolRegistry } from './tools/registry'
 import { createMemoryTool } from './tools/memory'
+import { createWhatsAppMessageTool } from './tools/whatsapp/message'
 import { ZapoAdapter } from './transport/zapo'
 
 const BACKOFF_MIN_MS = 2_000
@@ -67,6 +68,7 @@ export class IrisRuntime {
     this.providers = new ProviderManager(this.config, this.db, this.log)
     this.tools = new ToolRegistry(this.config)
     this.tools.register(createMemoryTool(this.db))
+    this.tools.register(createWhatsAppMessageTool())
     this.session = new SessionManager({
       db: this.db,
       config: this.config,
