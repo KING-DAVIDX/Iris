@@ -23,7 +23,8 @@ export class AnthropicProvider implements ChatProvider {
 
   async chat(
     messages: readonly ChatMessage[],
-    tools: readonly ToolSpec[]
+    tools: readonly ToolSpec[],
+    opts?: { maxTokens?: number }
   ): Promise<ProviderResponse> {
     const system = messages
       .filter((m) => m.role === 'system')
@@ -75,7 +76,7 @@ export class AnthropicProvider implements ChatProvider {
 
     const body: Record<string, unknown> = {
       model: this.model,
-      max_tokens: 4096,
+      max_tokens: opts?.maxTokens ?? 4096,
       messages: converted
     }
     if (system) body.system = system

@@ -56,6 +56,7 @@ export class VisionCache {
     kind: string
     image: ChatImage
     caption?: string
+    detail?: boolean
   }): Promise<MediaCacheRow> {
     const existing = this.get(args.chatJid, args.messageId)
     if (existing?.description) return existing
@@ -63,7 +64,8 @@ export class VisionCache {
     const { description, model } = await this.providers.describeImages(
       [args.image],
       args.kind,
-      args.caption ?? ''
+      args.caption ?? '',
+      args.detail ?? false
     )
     const row: MediaCacheRow = {
       chatJid: args.chatJid,

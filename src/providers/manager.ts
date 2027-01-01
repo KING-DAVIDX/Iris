@@ -176,32 +176,38 @@ export class ProviderManager {
   /** Auxiliary vision pass (Hermes-style): a vision model describes the
    *  image/sticker once; the description is cached and injected as text
    *  into the main model, so text-only mains + follow-ups remember it. */
-  async describeImages(images: readonly ChatImage[], kind: string, caption = ''): Promise<{description:string;model:string}> {
+  async describeImages(images: readonly ChatImage[], kind: string, caption = '', detail = false): Promise<{description:string;model:string}> {
     const models=this.visionModels()
     if(!models.length) throw new Error('no vision-capable model configured')
-    const prompt = kind==='sticker'
-      ? 'Describe this WhatsApp sticker for another AI that cannot see it: character/subject, expression, mood, pose, colours, any text (exact), style. Note uncertainty instead of guessing identity.'
-      : `Describe this ${kind} for another AI that cannot see it: subjects, scene, colours, layout, any text exactly (OCR), notable details. Note uncertainty instead of guessing.${caption?` Caption from sender: ${caption}`:''}`
+    // Fast overview by default (King): 1-3 short sentences, main subject +
+    // mood + any big text. Full detail only when explicitly asked.
+    const prompt = detail
+      ? (kind==='sticker'
+        ? 'Describe this WhatsApp sticker in full detail for another AI that cannot see it: character/subject, expression, mood, pose, colours, any text (exact), style. Note uncertainty instead of guessing identity.'
+        : `Describe this ${kind} in full detail for another AI that cannot see it: subjects, scene, colours, layout, any text exactly (OCR), notable details. Note uncertainty instead of guessing.${caption?` Caption from sender: ${caption}`:''}`)
+      : (kind==='sticker'
+        ? 'Overview only, max 2 short sentences: what character/subject, expression/mood, any big text. No detail list.'
+        : `Overview only, max 3 short sentences: main subject/scene, mood, any big readable text. No detail list.${caption?` Caption: ${caption}`:''}`)
     let lastError: unknown
     for(const name of models){
       for(let attempt=1;attempt<=2;attempt++){
         if((this.deadUntil.get(name)??0)>Date.now()) break
         try{
-          const res=await this.build(name, 60_000).chat([
+          const res=await this.build(name, detail ? 60_000 : 55_000).chat([
             {role:'system',content:'You are a precise vision describer. Output only the description, no preamble.'},
             {role:'user',content:prompt,images}
-          ],[])
+          ],[],{maxTokens: detail ? 800 : 200})
           const description=res.text.trim()
-          if(description) return {description:description.slice(0,4000),model:name}
+          if(description) return {description:description.slice(0, detail ? 4000 : 1200),model:name}
           throw new Error('empty vision description')
         }catch(err){
           lastError=err
           const msg=err instanceof Error?err.message:String(err)
-          const transient=/503|429|overload|timeout|aborted|ECONNRESET|fetch failed/i.test(msg)
+          const transient=/503|429|overload|ECONNRESET|fetch failed/i.test(msg)
           this.log.warn({err,model:name,attempt},'aux vision failed')
           if(/401|402/.test(msg)) this.deadUntil.set(name, Date.now()+600_000)
           if(!transient||attempt===2) break
-          await new Promise(r=>setTimeout(r,5000))
+          await new Promise(r=>setTimeout(r,3000))
         }
       }
     }

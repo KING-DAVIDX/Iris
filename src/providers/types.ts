@@ -38,5 +38,5 @@ export interface ProviderResponse {
 export interface ChatProvider {
   readonly id: string
   readonly model: string
-  chat(messages: readonly ChatMessage[], tools: readonly ToolSpec[]): Promise<ProviderResponse>
+  chat(messages: readonly ChatMessage[], tools: readonly ToolSpec[], opts?: { maxTokens?: number }): Promise<ProviderResponse>
 }

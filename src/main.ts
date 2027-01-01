@@ -307,7 +307,8 @@ export class IrisRuntime {
     if (kind === 'image' || kind === 'sticker') {
       try {
         const bytes = await this.transport.downloadMedia(msg.raw)
-        const image = await toChatImage(bytes)
+        const detail = /full (description|detail)|in detail|detailed|describe (it |this )?(fully|completely)|read (the |all )?(text|words)|ocr|every detail/i.test(text)
+        const image = await toChatImage(bytes, detail ? 768 : 512)
         const meta = await imageMeta(bytes)
         const messageId = msg.id ?? ''
         const mode = this.config.env.AI_VISION_MODE
@@ -324,10 +325,10 @@ export class IrisRuntime {
           // in this session remember the image/sticker.
           try {
             const row = messageId
-              ? await this.visionCache.describeAndCache({ chatJid: msg.chatJid, messageId, kind, image, caption: text })
+              ? await this.visionCache.describeAndCache({ chatJid: msg.chatJid, messageId, kind, image, caption: text, detail })
               : null
             const description = row?.description
-              ?? (await this.providers.describeImages([image], kind, text)).description
+              ?? (await this.providers.describeImages([image], kind, text, detail)).description
             finalText = `${visionNote({ chatJid: msg.chatJid, messageId, kind, description, filePath: null, mime: image.mime, caption: text, model: '', createdAtMs: Date.now() })}${kind === 'sticker' ? ' React naturally to its character/expression/mood, like a person would.' : ''}${text ? `\n${text}` : kind === 'image' ? '\nRespond helpfully about what you see.' : ''}`
           } catch (err) {
             // Aux down (e.g. sandbase 503): do NOT re-run the same vision

@@ -28,7 +28,8 @@ export class OpenAICompatibleProvider implements ChatProvider {
 
   async chat(
     messages: readonly ChatMessage[],
-    tools: readonly ToolSpec[]
+    tools: readonly ToolSpec[],
+    opts?: { maxTokens?: number }
   ): Promise<ProviderResponse> {
     const body: Record<string, unknown> = {
       model: this.model,
@@ -66,6 +67,7 @@ export class OpenAICompatibleProvider implements ChatProvider {
         return { role: m.role, content: m.content }
       })
     }
+    if (opts?.maxTokens) body.max_tokens = opts.maxTokens
     if (tools.length) {
       body.tools = tools.map((t) => ({
         type: 'function',

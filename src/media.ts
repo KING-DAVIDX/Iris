@@ -3,14 +3,14 @@ import sharp from 'sharp'
 import type { ChatImage } from './providers/types'
 
 const MAX_IMAGE_BYTES = 350 * 1024
-const MAX_DIMENSION = 768
+const MAX_DIMENSION = 512
 
 /** Normalize any inbound image/sticker (incl. animated webp first frame) to a
  *  vision-model-friendly PNG/JPEG, resized so data URIs stay small. */
-export async function toChatImage(bytes: Uint8Array): Promise<ChatImage> {
+export async function toChatImage(bytes: Uint8Array, maxDimension = MAX_DIMENSION): Promise<ChatImage> {
   const pipeline = sharp(Buffer.from(bytes), { animated: false })
     .rotate()
-    .resize({ width: MAX_DIMENSION, height: MAX_DIMENSION, fit: 'inside', withoutEnlargement: true })
+    .resize({ width: maxDimension, height: maxDimension, fit: 'inside', withoutEnlargement: true })
   // PNG keeps sticker transparency; JPEG is smaller for photos. Try PNG first
   // for small images, fall back to JPEG when oversized.
   let out = await pipeline.clone().png().toBuffer()

@@ -25,7 +25,8 @@ export class GeminiProvider implements ChatProvider {
 
   async chat(
     messages: readonly ChatMessage[],
-    tools: readonly ToolSpec[]
+    tools: readonly ToolSpec[],
+    opts?: { maxTokens?: number }
   ): Promise<ProviderResponse> {
     const system = messages
       .filter((m) => m.role === 'system')
