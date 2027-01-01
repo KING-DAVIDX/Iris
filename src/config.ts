@@ -23,12 +23,12 @@ const envSchema = z.object({
   OWNER_NAME: z.string().optional().default('Owner'),
   DELEGATE_TOKEN: z.string().optional().default(''),
 
-  AI_BASE_URL: z.string().optional().default('https://api.openai.com/v1'),
+  AI_BASE_URL: z.string().optional().default('').transform((v) => v.trim() || 'https://api.apisfreellm.com/v1'),
   AI_API_KEY: z.string().optional().default(''),
-  AI_MODEL: z.string().optional().default('gpt-4o-mini'),
+  AI_MODEL: z.string().optional().default('').transform((v) => v.trim() || 'free-ai'),
   AI_FALLBACK_MODELS: csv,
   AI_PROVIDER: z
-    .enum(['auto', 'openai', 'anthropic', 'gemini'])
+    .enum(['auto', 'freellm', 'openai', 'anthropic', 'gemini'])
     .optional()
     .default('auto'),
   ANTHROPIC_API_KEY: z.string().optional().default(''),

@@ -24,6 +24,9 @@ a chat message. Iris goes the other way:
 - **One process, one SQLite file** — sessions, memory, audit, schedules
 - **Agent, not bot** — no `/channel-pic` feature commands; the AI uses
   tools (WhatsApp, memory, exec, skills) and decides for itself
+- **Works out of the box, no API key** — default provider is
+  [freellm](https://api.apisfreellm.com/v1) (`free-ai`, per-IP limits, no
+  signup); bring your own provider anytime
 - **Any AI provider** — OpenAI-compatible endpoints (OpenRouter, Ollama,
   local models…), Anthropic, Gemini, with fallback chain
 - **Yours** — persona files (`SOUL.md`, `USER.md`, `AGENTS.md`, `MEMORY.md`)
@@ -41,7 +44,7 @@ Requires [Bun](https://bun.sh) ≥ 1.2.
 git clone https://github.com/KING-DAVIDX/Iris
 cd Iris
 bun install
-cp .env.example .env   # fill in owner + AI provider (see Configuration)
+cp .env.example .env   # fill in owner only — AI works keyless by default
 bun start
 ```
 
@@ -71,11 +74,20 @@ Minimum `.env`:
 ```bash
 OWNER_NUMBER=2348012345678        # your WhatsApp number, digits only
 OWNER_NAME=Your Name
-AI_PROVIDER=openai                # openai | anthropic | gemini
-AI_BASE_URL=https://openrouter.ai/api/v1
-AI_API_KEY=sk-...
-AI_MODEL=your-model-id
+# That's it — default AI is freellm (free-ai), no API key needed.
+# Optional, your own provider (takes priority; freellm stays as fallback
+# via /model freellm:free-ai):
+# AI_PROVIDER=openai              # freellm | openai | anthropic | gemini
+# AI_BASE_URL=https://openrouter.ai/api/v1
+# AI_API_KEY=sk-...
+# AI_MODEL=your-model-id
 ```
+
+> Keyless note: freellm access is per-IP with daily limits and can be
+> unavailable from some IPs. Pollinations Classic
+> (`https://text.pollinations.ai/openai`, model `openai-fast`) is another
+> keyless per-IP fallback — point `AI_BASE_URL`/`AI_MODEL` at it, or add
+> your own provider key for reliability.
 
 WhatsApp delivers messages under a privacy **LID** as well as your phone
 number — Iris allowlists both. If Iris ignores you, check the logs for your

@@ -221,3 +221,25 @@ describe('providers and agent loop (live HTTP against local OpenAI-compatible se
     expect(config.owner.phoneJid).toBe('15550000000@s.whatsapp.net')
   })
 })
+
+describe('keyless freellm default', () => {
+  test('no AI env -> freellm free-ai defaults', () => {
+    const c = loadConfig({ OWNER_NUMBER: '15550000000' }, {})
+    expect(c.env.AI_BASE_URL).toBe('https://api.apisfreellm.com/v1')
+    expect(c.env.AI_MODEL).toBe('free-ai')
+    expect(c.env.AI_API_KEY).toBe('')
+  })
+  test('blank AI env (copied .env.example) -> freellm defaults', () => {
+    const c = loadConfig({ OWNER_NUMBER: '15550000000', AI_BASE_URL: '', AI_MODEL: '' }, {})
+    expect(c.env.AI_BASE_URL).toContain('apisfreellm.com')
+    expect(c.env.AI_MODEL).toBe('free-ai')
+  })
+  test('user provider overrides; freellm still listed', () => {
+    const c = loadConfig({ OWNER_NUMBER: '15550000000', AI_BASE_URL: 'https://example.com/v1', AI_MODEL: 'my-model', AI_API_KEY: 'x', IRIS_DATA_DIR: dir }, {})
+    const pm = new ProviderManager(c, db, logger)
+    const listing = pm.listModels()
+    expect(listing.models).toContain('my-model')
+    expect(listing.models).toContain('freellm:free-ai')
+    expect(pm.switchModel('freellm:free-ai')).toBe('freellm:free-ai')
+  })
+})
