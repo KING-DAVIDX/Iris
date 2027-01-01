@@ -163,7 +163,7 @@ owner to confirm in chat first.
 
 - **skill** — list/load `SKILL.md` skills on demand
 - **schedule** — recurring cron jobs (SQLite-persisted, fire as agent turns)
-- **voice** — speak a WhatsApp voice note via `TTS_CMD`
+- **voice** — speak a WhatsApp voice note via `TTS_CMD`, only when the user asks for one
 - **subagent** — spawn 1–5 parallel sub-agents for independent tasks
 
 **Skills** live in `skills/<name>/SKILL.md` and `workspace/skills/`
@@ -173,9 +173,10 @@ lists them; the agent loads one on demand, keeping context lean.
 
 **Voice:** voice notes are transcribed when `WHISPER_CMD` is set (audio
 path as last arg, transcript on stdout — see `scripts/whisper-faster.py`
-for faster-whisper); without it Iris says so gracefully. Voice replies
-use `TTS_CMD` (text on stdin, audio path as last arg) per
-`IRIS_VOICE_REPLY=off|voice|always`.
+for faster-whisper); without it Iris says so gracefully. Iris replies in **text by default** — a voice note is sent only when the
+user asks for one (the `voice` tool). Owners can opt into automatic voice
+replies via `TTS_CMD` (text on stdin, audio path as last arg) and
+`IRIS_VOICE_REPLY=voice|always`; the default is `off`.
 
 **Scheduler + heartbeat:** cron jobs via `/schedule` or the `schedule`
 tool (5-field cron or `@daily`/`@hourly`/`@weekly`, local time).

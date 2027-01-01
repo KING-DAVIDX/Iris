@@ -255,6 +255,7 @@ describe('keyless freellm default', () => {
   test('no AI env -> freellm free-ai defaults', () => {
     const c = loadConfig({ OWNER_NUMBER: '15550000000' }, {})
     expect(c.env.AI_BASE_URL).toBe('https://api.apisfreellm.com/v1')
+    expect(c.env.IRIS_VOICE_REPLY).toBe('off') // text by default; voice only on request
     expect(c.env.AI_MODEL).toBe('free-ai')
     expect(c.env.AI_API_KEY).toBe('')
   })

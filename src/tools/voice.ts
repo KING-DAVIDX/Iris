@@ -5,7 +5,7 @@ import type { IrisTool } from './types'
 import { wa } from './whatsapp/helpers'
 const schema=z.object({text:z.string().max(2000),to:z.string().optional()})
 export function createVoiceTool(config:IrisConfig):IrisTool<typeof schema>{
-  return {name:'voice',permission:'whatsapp',schema,description:'Speak text as a WhatsApp voice note via TTS_CMD hook (graceful no-op message when TTS not configured).',
+  return {name:'voice',permission:'whatsapp',schema,description:'Speak text as a WhatsApp voice note via TTS_CMD hook. ONLY use when the user explicitly asks for a voice note — default replies are text.',
   async execute(input,ctx){
     if(!voiceConfigured(config).tts) return 'Voice out not configured: set TTS_CMD in .env (text on stdin, audio path as last arg).'
     const audio=await synthesize(config,input.text); if(!audio) return 'TTS produced no audio.'

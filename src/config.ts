@@ -68,8 +68,9 @@ const envSchema = z.object({
 
   WHISPER_CMD: z.string().optional().default(''),
   TTS_CMD: z.string().optional().default(''),
-  // off | voice (reply by voice when owner sent voice) | always
-  IRIS_VOICE_REPLY: z.enum(['off','voice','always']).optional().default('voice'),
+  // Default off: Iris replies in text. Voice notes only when the user asks
+  // (voice tool), unless the owner opts in: voice | always.
+  IRIS_VOICE_REPLY: z.enum(['off','voice','always']).optional().default('off'),
   IRIS_SKILLS_DIRS: csv
 })
 
