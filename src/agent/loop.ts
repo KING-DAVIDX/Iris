@@ -88,7 +88,7 @@ export class AgentLoop {
     try {
       let finalText = ''
       for (let round = 0; round < maxRounds; round++) {
-        const response = await providers.chat(messages, tools.specs())
+        const response = await providers.chat(messages, tools.specs(), { chatJid })
         const toolCalls = response.toolCalls
         if (!toolCalls.length) {
           finalText = response.text.trim()

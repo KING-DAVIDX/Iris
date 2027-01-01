@@ -129,8 +129,8 @@ Basic agent commands only — everything else is natural language.
 
 | Command | What it does |
 |---|---|
-| `/new` | Start a fresh session |
-| `/model [name]` | List / switch AI model |
+| `/new` | Start a fresh session (this chat only) |
+| `/model [name]` | List / switch AI model (per chat — DM and each group separate) |
 | `/status` | Agent status, uptime |
 | `/skills` | List installed skills |
 | `/schedule` | Cron jobs: list, `add <cron> \| <prompt>`, `delete <id>` |
@@ -194,7 +194,7 @@ follow-ups remember it. Quoting/replying to an earlier image or sticker
 recovers the cached description (or re-describes the cached/recent file).
 `AI_VISION_MODE=direct` sends image bytes straight to a vision-capable
 main model; `auto` = direct when the active model can see, else aux.
-Captions included, stickers get a natural reaction; with no vision
+Vision tries every configured provider/model in turn (vision-capable first, dead/unsupported circuit-broken) until one describes it; if none can, Iris replies with one short error. Captions included, stickers get a natural reaction; with no vision
 provider Iris says so honestly. Videos are seen via their thumbnail
 frame, text/PDF documents are extracted, and location/contact cards arrive
 as text. Voice notes use the whisper hook below.

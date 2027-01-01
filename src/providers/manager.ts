@@ -8,6 +8,11 @@ import type { ChatImage, ChatMessage, ChatProvider, ProviderResponse, ToolSpec }
 
 const ACTIVE_MODEL_KEY = 'active_model'
 const CUSTOM_MODELS_KEY = 'custom_models'
+
+export const VISION_FAILURE_MESSAGE = "⚠️ Couldn't view that image — current model can't view it right now. Resend later."
+export class VisionUnavailableError extends Error {
+  constructor() { super(VISION_FAILURE_MESSAGE); this.name = 'VisionUnavailableError' }
+}
 /** Keyless out-of-box default (per-IP limits, no signup/key). Chat-grade only:
  *  the free model is small and unreliable at tool calling — configure a real
  *  provider (AI_* or IRIS_PROVIDERS_JSON) for agent/tool work. */
@@ -70,7 +75,7 @@ export class ProviderManager {
     return this.config.env.AI_MODEL
   }
 
-  listModels(): ModelListing {
+  listModels(chatJid?: string): ModelListing {
     const models = new Set<string>([
       ...this.providerModels(),
       this.config.env.AI_MODEL,
@@ -84,12 +89,12 @@ export class ProviderManager {
     } catch {
       // ignore corrupted custom model list
     }
-    const active = this.db.getState(ACTIVE_MODEL_KEY) ?? this.defaultActive()
+    const active = (chatJid ? this.db.getState(`${ACTIVE_MODEL_KEY}:${chatJid}`) : null) ?? this.db.getState(ACTIVE_MODEL_KEY) ?? this.defaultActive()
     return { active, models: Array.from(models) }
   }
 
-  switchModel(name: string): string {
-    const listing = this.listModels()
+  switchModel(name: string, chatJid?: string): string {
+    const listing = this.listModels(chatJid)
     const match =
       listing.models.find((m) => m === name) ??
       listing.models.find((m) => m.split(':').slice(1).join(':') === name) ??
@@ -100,8 +105,8 @@ export class ProviderManager {
         `Unknown model "${name}". Available: ${listing.models.join(', ')}`
       )
     }
-    this.db.setState(ACTIVE_MODEL_KEY, match)
-    this.log.info({ model: match }, 'active model switched')
+    this.db.setState(chatJid ? `${ACTIVE_MODEL_KEY}:${chatJid}` : ACTIVE_MODEL_KEY, match)
+    this.log.info({ model: match, chatJid }, 'active model switched')
     return match
   }
 
@@ -154,30 +159,35 @@ export class ProviderManager {
     })
   }
 
-  /** Vision-capable candidates for image turns, best first. */
-  visionModels(): string[] {
-    const listing = this.listModels()
+  /** Vision candidates, best first: pinned, known vision-capable, then
+   *  EVERY other configured provider/model sequentially (King) — whichever
+   *  can describe the image wins. Dead/unsupported models circuit-break. */
+  visionModels(chatJid?: string): string[] {
+    const listing = this.listModels(chatJid)
     const pinned = this.config.env.AI_VISION_MODEL.trim()
     const all = [
       ...(pinned ? [pinned] : []),
       listing.active,
       ...this.config.env.AI_FALLBACK_MODELS,
       ...this.providerModels(),
-      ...listing.models
+      ...listing.models,
+      FREELLM_MODEL
     ].filter((m, i, arr) => m && arr.indexOf(m) === i)
-    return all.filter((m) => m === pinned || isVisionModel(m))
+    const vision = all.filter((m) => m === pinned || isVisionModel(m))
+    const rest = all.filter((m) => !vision.includes(m))
+    return [...vision, ...rest]
   }
 
-  activeIsVision(): boolean {
-    const active=this.listModels().active
+  activeIsVision(chatJid?: string): boolean {
+    const active=this.listModels(chatJid).active
     return active===this.config.env.AI_VISION_MODEL.trim() || isVisionModel(active)
   }
 
   /** Auxiliary vision pass (Hermes-style): a vision model describes the
    *  image/sticker once; the description is cached and injected as text
    *  into the main model, so text-only mains + follow-ups remember it. */
-  async describeImages(images: readonly ChatImage[], kind: string, caption = '', detail = false): Promise<{description:string;model:string}> {
-    const models=this.visionModels()
+  async describeImages(images: readonly ChatImage[], kind: string, caption = '', detail = false, chatJid?: string): Promise<{description:string;model:string}> {
+    const models=this.visionModels(chatJid)
     if(!models.length) throw new Error('no vision-capable model configured')
     // Fast overview by default (King): 1-3 short sentences, main subject +
     // mood + any big text. Full detail only when explicitly asked.
@@ -205,13 +215,13 @@ export class ProviderManager {
           const msg=err instanceof Error?err.message:String(err)
           const transient=/503|429|overload|ECONNRESET|fetch failed/i.test(msg)
           this.log.warn({err,model:name,attempt},'aux vision failed')
-          if(/401|402/.test(msg)) this.deadUntil.set(name, Date.now()+600_000)
+          if(/401|402/.test(msg) || /image|vision|multimodal/i.test(msg) && /not support|unsupported|invalid|unknown/i.test(msg)) this.deadUntil.set(name, Date.now()+600_000)
           if(!transient||attempt===2) break
           await new Promise(r=>setTimeout(r,3000))
         }
       }
     }
-    throw lastError instanceof Error?lastError:new Error('aux vision failed')
+    throw new VisionUnavailableError()
   }
 
   /** Active first, then fallbacks, other configured providers, freellm last.
@@ -220,24 +230,13 @@ export class ProviderManager {
    *  an honest note so the reply admits it cannot see. */
   async chat(
     messages: readonly ChatMessage[],
-    tools: readonly ToolSpec[]
+    tools: readonly ToolSpec[],
+    opts: { chatJid?: string } = {}
   ): Promise<ProviderResponse> {
-    const listing = this.listModels()
+    const listing = this.listModels(opts.chatJid)
     const hasImages = messages.some((m) => m.images?.length)
-    if (hasImages && !this.visionModels().length) {
-      this.log.warn('image turn but no vision-capable model configured; stripping images')
-      messages = messages.map((m) =>
-        m.images?.length
-          ? {
-              ...m,
-              images: undefined,
-              content: `${m.content}\n[An image was attached but no vision-capable model is configured (set AI_VISION_MODEL). Briefly tell the user you cannot see images yet and ask them to describe it or add a vision provider.]`
-            }
-          : m
-      )
-    }
-    const ordered = hasImages && this.visionModels().length
-      ? this.visionModels()
+    const ordered = hasImages
+      ? this.visionModels(opts.chatJid)
       : [
           listing.active,
           ...this.config.env.AI_FALLBACK_MODELS,
@@ -250,7 +249,7 @@ export class ProviderManager {
       if ((this.deadUntil.get(name) ?? 0) > Date.now()) continue
       // Vision providers (sandbase) overload with transient 503s: retry
       // with backoff before giving up / falling to honest text-only.
-      const attempts = hasImages ? 2 : 1
+      const attempts = hasImages && isVisionModel(name) ? 2 : 1
       for (let attempt = 1; attempt <= attempts; attempt++) {
         try {
           const provider = this.build(name, hasImages ? 60_000 : undefined)
@@ -259,27 +258,14 @@ export class ProviderManager {
           lastError = err
           const msg = err instanceof Error ? err.message : String(err)
           const transient = /503|429|overload|timeout|aborted|ECONNRESET|fetch failed/i.test(msg)
-          if (/401|402/.test(msg)) this.deadUntil.set(name, Date.now() + 600_000)
+          if (/401|402/.test(msg) || (/image|vision|multimodal/i.test(msg) && /not support|unsupported|invalid|unknown/i.test(msg))) this.deadUntil.set(name, Date.now() + 600_000)
           this.log.warn({ err, model: name, attempt }, 'model failed')
           if (!transient || attempt === attempts) break
           await new Promise((r) => setTimeout(r, 5000))
         }
       }
     }
-    // Vision providers all failed (overload/billing): still answer, honestly.
-    if (hasImages && this.visionModels().length) {
-      this.log.warn('all vision models failed; retrying text-only with honest note')
-      const stripped = messages.map((m) =>
-        m.images?.length
-          ? {
-              ...m,
-              images: undefined,
-              content: `${m.content}\n[An image was attached but the vision model is unavailable right now. Briefly tell the user you could not view it this time and ask them to resend in a bit or describe it.]`
-            }
-          : m
-      )
-      return this.chat(stripped, tools)
-    }
+    if (hasImages) throw new VisionUnavailableError()
     throw lastError instanceof Error
       ? lastError
       : new Error('All configured AI models failed')

@@ -65,7 +65,8 @@ export class VisionCache {
       [args.image],
       args.kind,
       args.caption ?? '',
-      args.detail ?? false
+      args.detail ?? false,
+      args.chatJid
     )
     const row: MediaCacheRow = {
       chatJid: args.chatJid,

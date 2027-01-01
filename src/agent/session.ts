@@ -52,7 +52,7 @@ export class SessionManager {
       const older = messages.slice(0, messages.length - keep)
       const recent = messages.slice(messages.length - keep)
       try {
-        summary = await this.summarize(summary, older)
+        summary = await this.summarize(summary, older, chatJid)
         messages = recent
         this.db.saveSession(chatJid, messages, summary)
       } catch (err) {
@@ -74,7 +74,8 @@ export class SessionManager {
 
   private async summarize(
     previousSummary: string,
-    older: readonly ChatMessage[]
+    older: readonly ChatMessage[],
+    chatJid?: string
   ): Promise<string> {
     const transcript = older
       .map((m) => `${m.role}: ${m.content.slice(0, 600)}`)
@@ -91,7 +92,8 @@ export class SessionManager {
           content: `${previousSummary ? `Previous summary:\n${previousSummary}\n\n` : ''}Transcript:\n${transcript}`
         }
       ],
-      []
+      [],
+      { chatJid }
     )
     return response.text.trim() || previousSummary
   }

@@ -10,7 +10,7 @@ export function createSubagentTool(deps:{providers:ProviderManager,tools:ToolReg
     const messages:ChatMessage[]=[{role:'system',content:`${deps.systemPrompt()}\n\nYou are a focused Iris sub-agent. Complete only this task, use tools when needed, report concise result. Do not message the owner directly unless task says so.`},{role:'user',content:task}]
     const specs=deps.tools.specs().filter(s=>s.name!=='subagent')
     for(let round=0;round<maxRounds;round++){
-      const res=await deps.providers.chat(messages,specs)
+      const res=await deps.providers.chat(messages,specs,{chatJid:ctx.chatJid})
       if(!res.toolCalls.length) return res.text.trim()||'(no result)'
       messages.push({role:'assistant',content:res.text,toolCalls:res.toolCalls})
       const results=await Promise.all(res.toolCalls.map(c=>deps.tools.execute(c,ctx)))

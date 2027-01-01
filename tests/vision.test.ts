@@ -142,7 +142,9 @@ describe('vision failure bounds (no read-and-silence)', () => {
       })
       const pm = new ProviderManager(cfg, db, { warn: () => {}, info: () => {} } as never)
       const t0 = Date.now()
-      await expect(pm.describeImages([{ mime: 'image/png', base64: 'aGk=' }], 'image')).rejects.toThrow()
+      // tries ALL providers: vision 503 -> dead 401 -> plain model describes
+      const described = await pm.describeImages([{ mime: 'image/png', base64: 'aGk=' }], 'image')
+      expect(described.description).toContain('honest')
       expect(visionHits).toBeLessThanOrEqual(2)
       expect(Date.now() - t0).toBeLessThan(20_000)
       // text turn: dead 401 tried once, ok answers; next turn dead skipped

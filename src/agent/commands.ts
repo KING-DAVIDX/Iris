@@ -62,17 +62,17 @@ export async function handleCommand(
     case '/help':
       return HELP
     case '/welcome':
-      return welcomeMessage(ctx.providers.listModels().active)
+      return welcomeMessage(ctx.providers.listModels(ctx.chatJid).active)
     case '/new':
       ctx.db.resetSession(ctx.chatJid)
-      return '✅ *New session started.*\nFresh context — what shall we do?'
+      return '✅ *New session started.*\nFresh context for this chat — what shall we do?'
     case '/model': {
       if (!restText) {
-        const listing = ctx.providers.listModels()
-        return `🤖 *Model*\nActive: *${listing.active}*\nAvailable: ${listing.models.join(', ')}\nSwitch: /model <name>`
+        const listing = ctx.providers.listModels(ctx.chatJid)
+        return `🤖 *Model* (this chat)\nActive: *${listing.active}*\nAvailable: ${listing.models.join(', ')}\nSwitch: /model <name>`
       }
       try {
-        const active = ctx.providers.switchModel(restText)
+        const active = ctx.providers.switchModel(restText, ctx.chatJid)
         return `✅ 🤖 Switched to *${active}*.`
       } catch (err) {
         return `⚠️ ${err instanceof Error ? err.message : String(err)}`
@@ -80,10 +80,10 @@ export async function handleCommand(
     }
     case '/status': {
       const counts = ctx.db.counts()
-      const listing = ctx.providers.listModels()
+      const listing = ctx.providers.listModels(ctx.chatJid)
       return [
         '🟢 *Iris online*',
-        `🤖 Model: ${listing.active}`,
+        `🤖 Model (this chat): ${listing.active}`,
         `💬 Sessions: ${counts.sessions}`,
         `🧠 Memories: ${counts.memories}`,
         `🧩 Skills: ${ctx.skills.length}`,

@@ -7,7 +7,7 @@ import { loadConfig } from './config'
 import { IrisDb } from './db'
 import { createLogger } from './log'
 import { OutgoingPacer, sleep } from './ops/pacing'
-import { ProviderManager } from './providers/manager'
+import { ProviderManager, VISION_FAILURE_MESSAGE, VisionUnavailableError } from './providers/manager'
 import { Allowlist } from './security/allowlist'
 import { AuditLog } from './security/audit'
 import { ToolRegistry } from './tools/registry'
@@ -287,8 +287,8 @@ export class IrisRuntime {
       this.log.error({ err }, 'inbound handling failed; sending fallback reply')
       await this.pacer.schedule(() => this.transport.sendText(
         msg.chatJid,
-        isMedia
-          ? "⚠️ I couldn't view that this time — my vision model is unavailable right now. Resend in a bit or describe it and I'll react."
+        isMedia || err instanceof VisionUnavailableError
+          ? VISION_FAILURE_MESSAGE
           : '⚠️ Something went wrong on my side just now. Please try again in a moment.',
         msg.isGroup ? { quote: msg.raw } : undefined
       )).catch(() => undefined)
@@ -312,7 +312,7 @@ export class IrisRuntime {
         const meta = await imageMeta(bytes)
         const messageId = msg.id ?? ''
         const mode = this.config.env.AI_VISION_MODE
-        const direct = mode === 'direct' || (mode === 'auto' && this.providers.activeIsVision())
+        const direct = mode === 'direct' || (mode === 'auto' && this.providers.activeIsVision(msg.chatJid))
         if (direct) {
           images = [image]
           if (messageId) this.visionCache.cacheFileOnly({ chatJid: msg.chatJid, messageId, kind, image, caption: text })
@@ -328,20 +328,21 @@ export class IrisRuntime {
               ? await this.visionCache.describeAndCache({ chatJid: msg.chatJid, messageId, kind, image, caption: text, detail })
               : null
             const description = row?.description
-              ?? (await this.providers.describeImages([image], kind, text, detail)).description
+              ?? (await this.providers.describeImages([image], kind, text, detail, msg.chatJid)).description
             finalText = `${visionNote({ chatJid: msg.chatJid, messageId, kind, description, filePath: null, mime: image.mime, caption: text, model: '', createdAtMs: Date.now() })}${kind === 'sticker' ? ' React naturally to its character/expression/mood, like a person would.' : ''}${text ? `\n${text}` : kind === 'image' ? '\nRespond helpfully about what you see.' : ''}`
           } catch (err) {
             // Aux down (e.g. sandbase 503): do NOT re-run the same vision
             // models via direct route — that doubled the wait into silence.
             // Cache file for later quote-recovery, answer honestly as text.
-            this.log.warn({ err, kind }, 'aux vision failed; honest text reply')
+            this.log.warn({ err, kind }, 'all vision providers failed; short error')
             if (messageId) this.visionCache.cacheFileOnly({ chatJid: msg.chatJid, messageId, kind, image, caption: text })
-            finalText = `[${kind === 'sticker' ? 'Sticker' : 'Image'} received (${meta}) but the vision model is unavailable right now. Briefly tell the user you could not view it this time and ask them to resend in a bit or describe it. Do not pretend you saw it.]${text ? `\n${text}` : ''}`
+            throw new VisionUnavailableError()
           }
         }
       } catch (err) {
+        if (err instanceof VisionUnavailableError) throw err
         this.log.warn({ err, kind }, 'image download/convert failed')
-        if (!text) finalText = `[${kind === 'sticker' ? 'Sticker' : 'Image'} received but could not be downloaded. Briefly tell the user and ask them to resend or describe it.]`
+        throw new VisionUnavailableError()
       }
     } else if (kind === 'video') {
       // No frame extraction pipeline; the WhatsApp jpeg thumbnail still lets
@@ -391,6 +392,7 @@ export class IrisRuntime {
     if (msg.quotedMessageId && kind !== 'image' && kind !== 'sticker') {
       const note = await this.recoverQuotedVision(msg.chatJid, msg.quotedMessageId).catch((err) => {
         this.log.warn({ err }, 'quoted vision recovery failed')
+        if (err instanceof VisionUnavailableError) throw err
         return null
       })
       if (note) finalText = `${note}\n${finalText}`
