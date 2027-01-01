@@ -242,12 +242,14 @@ your own risk.
 
 ## Author
 
-Built by **David Ajayi (King)** — a developer in Nigeria who wanted an
+Built by **King David** (Nexus Tech) — a developer in Nigeria who wanted an
 agent that lives where people already are (WhatsApp), runs on a tiny box,
 and doesn't need a gateway the size of a small country to answer a message.
 Iris is that agent: clean, lean, and open for anyone to run, fork, and
 improve.
 
+*Your WhatsApp, intelligently yours.*
+
 ## License
 
-MIT © David Ajayi
+MIT © King David
