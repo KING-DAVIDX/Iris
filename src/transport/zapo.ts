@@ -15,6 +15,7 @@ import {
   type WaSendMessageContent
 } from 'zapo-js'
 import { toWhatsApp } from '../agent/format'
+import { withTimeout } from '../ops/pacing'
 import type { IrisConfig } from '../config'
 import { digitsOnly } from '../config'
 import type { IrisLogger } from '../log'
@@ -393,9 +394,9 @@ export class ZapoAdapter implements WhatsAppPort {
   }
 
   async connect(): Promise<void> {
-    await this.client.connect()
+    await withTimeout(this.client.connect(), 30_000, 'whatsapp connect')
     if (this.paired && !this.stopping) {
-      await this.client.presence.send('available').catch(() => undefined)
+      await withTimeout(this.client.presence.send('available'), 5_000, 'presence').catch(() => undefined)
     }
   }
 
@@ -421,7 +422,7 @@ export class ZapoAdapter implements WhatsAppPort {
       : undefined
     const content: WaSendMessageContent = { type: 'text', text: toWhatsApp(text) }
     try {
-      const result: WaMessagePublishResult = await this.client.message.send(to, content, sendOptions)
+      const result: WaMessagePublishResult = await withTimeout(this.client.message.send(to, content, sendOptions), 25_000, 'whatsapp send')
       return result.id
     } catch (err) {
       // Transient signal-session/fanout drops (key fetch timed out while the
@@ -430,34 +431,35 @@ export class ZapoAdapter implements WhatsAppPort {
       if (!isRetryableSendError(err)) throw err
       this.log.warn({ err }, 'send failed with transient session error; retrying once')
       await new Promise((r) => setTimeout(r, 2500))
-      const result: WaMessagePublishResult = await this.client.message.send(to, content, sendOptions)
+      const result: WaMessagePublishResult = await withTimeout(this.client.message.send(to, content, sendOptions), 25_000, 'whatsapp send retry')
       return result.id
     }
   }
 
   async sendComposing(to: string, active: boolean): Promise<void> {
-    await this.client.presence.sendChatstate(to, {
+    // Presence is best-effort: a half-dead socket must not stall a turn.
+    await withTimeout(this.client.presence.sendChatstate(to, {
       state: active ? 'composing' : 'paused'
-    })
+    }), 5_000, 'composing presence')
   }
 
   async setPresenceAvailable(): Promise<void> {
-    await this.client.presence.send('available')
+    await withTimeout(this.client.presence.send('available'), 5_000, 'presence')
   }
 
   async sendReceipt(event: unknown, type: 'read' | 'received' = 'read'): Promise<void> {
     if (type === 'read') {
-      await this.client.message.sendReceipt(event as WaIncomingMessageEvent, {
+      await withTimeout(this.client.message.sendReceipt(event as WaIncomingMessageEvent, {
         type: 'read'
-      })
+      }), 5_000, 'read receipt')
     }
   }
 
   async downloadMedia(ref: unknown): Promise<Uint8Array> {
-    return this.client.message.downloadBytes(
+    return withTimeout(this.client.message.downloadBytes(
       ref as WaIncomingMessageEvent,
       { maxBytes: 25 * 1024 * 1024 }
-    )
+    ), 60_000, 'media download')
   }
 }
 

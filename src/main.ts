@@ -82,6 +82,7 @@ export class IrisRuntime {
   private connecting: Promise<void> | null = null
   private shutdownPromise: Promise<void> | null = null
   private readonly confirmations = new Map<string, PendingConfirmation>()
+  private readonly chatQueues = new Map<string, Promise<void>>()
 
   constructor(options: IrisRuntimeOptions = {}) {
     this.config = options.config ?? loadConfig(process.env, irisConfig)
@@ -198,6 +199,12 @@ export class IrisRuntime {
 
     t.on('message', (msg) => {
       if (msg.isFromMe) return
+      // Persistent dedupe: suspend/thaw backlog redelivers old messages;
+      // claim the id before any handling so commands never replay.
+      if (!this.db.claimInboundMessage('whatsapp', msg.chatJid, msg.id)) {
+        this.log.info({ chatJid: msg.chatJid, messageId: msg.id }, 'duplicate inbound dropped (already handled)')
+        return
+      }
       const decision = this.allowlist.decide(msg.senderJid, msg.text, [
         msg.altSenderJid ?? '',
         msg.altChatJid ?? ''
@@ -243,9 +250,23 @@ export class IrisRuntime {
       }
 
       void this.transport.sendReceipt(msg.raw, 'read').catch(() => undefined)
-      void this.handleInbound(decision.actor, decision.text, msg).catch((err) => {
+      // Serialize turns per chat: offline backlog used to spawn concurrent
+      // turns racing session history, provider calls and outgoing sends.
+      // Confirm answers and slash commands bypass (a queued yes would
+      // deadlock the turn waiting for it; /stop must always work).
+      const bypass = isConfirmAnswer || decision.text.trimStart().startsWith('/')
+      const run = () => this.handleInbound(decision.actor, decision.text, msg).catch((err) => {
         this.log.error({ err }, 'message handling failed')
       })
+      if (bypass) {
+        void run()
+      } else {
+        const tail = (this.chatQueues.get(msg.chatJid) ?? Promise.resolve()).then(run, run)
+        this.chatQueues.set(msg.chatJid, tail)
+        void tail.finally(() => {
+          if (this.chatQueues.get(msg.chatJid) === tail) this.chatQueues.delete(msg.chatJid)
+        })
+      }
     })
   }
 
@@ -296,7 +317,7 @@ export class IrisRuntime {
       )).catch(() => undefined)
     }, 20_000)
     void progressSent
-    await this.transport.sendComposing(msg.chatJid, true).catch(() => undefined)
+    void this.transport.sendComposing(msg.chatJid, true).catch(() => undefined)
     try {
       await this.handleInboundInner(actor, text, msg)
     } catch (err) {
@@ -311,7 +332,7 @@ export class IrisRuntime {
     } finally {
       clearInterval(typingTimer)
       clearTimeout(progressTimer)
-      await this.transport.sendComposing(msg.chatJid, false).catch(() => undefined)
+      void this.transport.sendComposing(msg.chatJid, false).catch(() => undefined)
     }
   }
 
@@ -578,6 +599,7 @@ export class IrisRuntime {
   }
   private async handleChannelMessage(adapter:ChannelAdapter,msg:ChannelMessage):Promise<void>{
     const chatKey=`${adapter.kind}:${msg.chatId}`
+    if(!this.db.claimInboundMessage(adapter.kind,chatKey,msg.id)){this.log.info({chatKey,messageId:msg.id},'duplicate inbound dropped (already handled)');return}
     // Identity linking: /link CODE from any sender with a fresh owner code.
     const linkMatch=/^\/link\s+(\S+)$/i.exec(msg.text.trim())
     if(linkMatch){

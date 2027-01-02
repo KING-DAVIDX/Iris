@@ -142,6 +142,14 @@ export class IrisDb {
         role TEXT NOT NULL DEFAULT 'guest', label TEXT NOT NULL DEFAULT '',
         created_at_ms INTEGER NOT NULL, PRIMARY KEY (channel, external_id)
       );
+      CREATE TABLE IF NOT EXISTS iris_seen_messages (
+        channel TEXT NOT NULL,
+        chat_jid TEXT NOT NULL,
+        message_id TEXT NOT NULL,
+        seen_at_ms INTEGER NOT NULL,
+        PRIMARY KEY (channel, chat_jid, message_id)
+      );
+      CREATE INDEX IF NOT EXISTS iris_seen_messages_seen ON iris_seen_messages (seen_at_ms);
     `)
     try {
       this.db.exec(`CREATE VIRTUAL TABLE IF NOT EXISTS iris_memory_fts USING fts5(text, tags, memory_id UNINDEXED);
@@ -156,6 +164,27 @@ export class IrisDb {
 
   close(): void {
     this.db.close()
+  }
+
+  /**
+   * At-most-once inbound claim. Returns true the first time a
+   * (channel, chat, message id) is seen, false on any replay — including
+   * after a restart / box suspend-thaw backlog redelivery, so old commands
+   * never execute twice. Claimed before handling on purpose: a crash
+   * mid-turn loses that one message rather than replaying its side effects.
+   * Empty ids cannot be deduped and always pass. Rows prune after 30 days.
+   */
+  claimInboundMessage(channel: string, chatJid: string, messageId: string | undefined | null): boolean {
+    const id = (messageId ?? '').trim()
+    if (!id) return true
+    const now = Date.now()
+    const claimed = this.db
+      .query('INSERT OR IGNORE INTO iris_seen_messages (channel, chat_jid, message_id, seen_at_ms) VALUES (?, ?, ?, ?)')
+      .run(channel, chatJid, id, now).changes > 0
+    if (claimed && Math.random() < 0.01) {
+      this.db.query('DELETE FROM iris_seen_messages WHERE seen_at_ms < ?').run(now - 30 * 24 * 60 * 60 * 1000)
+    }
+    return claimed
   }
 
   // ---- Sessions ----
@@ -223,6 +252,7 @@ export class IrisDb {
       DELETE FROM iris_state;
       DELETE FROM iris_media_cache;
       DELETE FROM iris_identities;
+      DELETE FROM iris_seen_messages;
     `)
   }
 

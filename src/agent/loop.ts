@@ -63,7 +63,7 @@ export class AgentLoop {
     const history: DbMessage[] = [{ role: 'user', content: userText }]
 
     const send = opts.send !== false
-    if (send) await transport.sendComposing(chatJid, true).catch(() => undefined)
+    if (send) void transport.sendComposing(chatJid, true).catch(() => undefined)
     const startedAt = Date.now()
     let progressSent = false
     const progressTimer = setInterval(() => {
@@ -88,7 +88,9 @@ export class AgentLoop {
     try {
       let finalText = ''
       for (let round = 0; round < maxRounds; round++) {
+        const roundAt = Date.now()
         const response = await providers.chat(messages, tools.specs(toolCtx.isOwner), { chatJid })
+        log.info({ chatJid, round, model: response.model, toolCalls: response.toolCalls.map((c) => c.name), ms: Date.now() - roundAt }, 'agent round')
         const toolCalls = response.toolCalls
         if (!toolCalls.length) {
           finalText = response.text.trim()
@@ -150,12 +152,12 @@ export class AgentLoop {
         action: 'turn',
         target: chatJid,
         allowed: true,
-        detail: { rounds: Math.min(maxRounds, Math.ceil(history.length / 2)), chars: finalText.length }
+        detail: { rounds: Math.min(maxRounds, Math.ceil(history.length / 2)), chars: finalText.length, ms: Date.now() - startedAt }
       })
       return finalText
     } finally {
       clearInterval(progressTimer)
-      if (send) await transport.sendComposing(chatJid, false).catch(() => undefined)
+      if (send) void transport.sendComposing(chatJid, false).catch(() => undefined)
     }
   }
 }

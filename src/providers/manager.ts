@@ -293,17 +293,24 @@ export class ProviderManager {
           ...(this.freellmFallbackAllowed(listing.active) ? [FREELLM_MODEL] : [])
         ].filter((m, i, arr) => m && arr.indexOf(m) === i)
 
+    // Hard budget per provider round: stacked 120s timeouts across a long
+    // fallback chain looked like Iris stalling for many minutes.
+    const deadline = Date.now() + (listing.active.startsWith('local:') ? 180_000 : 90_000)
     let lastError: unknown
-    for (const name of ordered) {
+    for (const name of ordered.slice(0, hasImages ? 6 : 4)) {
       if (this.isCircuitOpen(name)) continue
+      if (Date.now() > deadline) { this.log.warn({ model: name }, 'provider budget exhausted; stopping fallback chain'); break }
       // Vision providers (sandbase) overload with transient 503s: retry
       // with backoff before giving up / falling to honest text-only.
       const attempts = hasImages && isVisionModel(name) ? 2 : 1
       for (let attempt = 1; attempt <= attempts; attempt++) {
         try {
-          const provider = this.build(name, hasImages ? 45_000 : undefined)
+          const attemptAt = Date.now()
+          const budget = Math.max(5_000, deadline - attemptAt)
+          const provider = this.build(name, hasImages ? Math.min(45_000, budget) : Math.min(name.startsWith('local:') ? 180_000 : 60_000, budget))
           const response = await provider.chat(messages, tools)
           this.noteSuccess(name)
+          this.log.info({ model: name, ms: Date.now() - attemptAt, toolCalls: response.toolCalls.length }, 'model answered')
           return response
         } catch (err) {
           lastError = err

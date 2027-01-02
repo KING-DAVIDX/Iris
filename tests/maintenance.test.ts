@@ -243,3 +243,13 @@ describe('whatsapp send retry classification', () => {
     expect(isRetryableSendError(new Error('invalid jid'))).toBe(false)
   })
 })
+
+describe('stall guards', () => {
+  test('pacer: a hung send times out and does not block later sends', async () => {
+    const { OutgoingPacer, withTimeout } = await import('../src/ops/pacing')
+    const pacer = new OutgoingPacer(0, 0, 50)
+    await expect(pacer.schedule(() => new Promise(() => {}))).rejects.toThrow(/timed out/)
+    await expect(pacer.schedule(async () => 'ok')).resolves.toBe('ok')
+    await expect(withTimeout(new Promise(() => {}), 20, 'x')).rejects.toThrow(/x timed out/)
+  })
+})

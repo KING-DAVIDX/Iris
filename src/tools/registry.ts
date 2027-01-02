@@ -3,6 +3,7 @@ import type { IrisConfig } from '../config'
 import type { ToolSpec } from '../providers/types'
 import type { ToolCall } from '../providers/types'
 import type { ToolContext, IrisTool } from './types'
+import { withTimeout } from '../ops/pacing'
 
 export class ToolRegistry {
   private readonly tools = new Map<string, IrisTool>()
@@ -77,7 +78,7 @@ export class ToolRegistry {
       return `Denied: invalid arguments for "${call.name}": ${issue}. Retry with args like ${JSON.stringify(exampleArgs(tool.schema))}`
     }
     try {
-      const result = await tool.execute(parsed.data, ctx)
+      const result = await withTimeout(tool.execute(parsed.data, ctx), 135_000, `tool ${call.name}`)
       ctx.audit.record({
         actor: ctx.actor,
         kind: 'tool',
