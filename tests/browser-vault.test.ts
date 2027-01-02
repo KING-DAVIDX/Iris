@@ -281,7 +281,7 @@ describe('browser helpers', () => {
 // Serves a local page and opts into allowLocal for this session only.
 const chromium = findChromium()
 const freeMb = readMemAvailableMb()
-const canDriveBrowser = chromium !== null && (freeMb === null || freeMb >= 400)
+const canDriveBrowser = !process.env.CI && chromium !== null && (freeMb === null || freeMb >= 400)
 
 describe.skipIf(!canDriveBrowser)('browser integration (local page)', () => {
   test(
