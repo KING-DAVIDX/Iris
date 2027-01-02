@@ -137,7 +137,18 @@ export class IrisDb {
       CREATE INDEX IF NOT EXISTS iris_media_cache_created ON iris_media_cache (created_at_ms DESC);
       CREATE INDEX IF NOT EXISTS iris_audit_ts ON iris_audit (ts_ms DESC);
       CREATE INDEX IF NOT EXISTS iris_memory_created ON iris_memory (created_at_ms DESC);
+      CREATE TABLE IF NOT EXISTS iris_identities (
+        channel TEXT NOT NULL, external_id TEXT NOT NULL,
+        role TEXT NOT NULL DEFAULT 'guest', label TEXT NOT NULL DEFAULT '',
+        created_at_ms INTEGER NOT NULL, PRIMARY KEY (channel, external_id)
+      );
     `)
+    try {
+      this.db.exec(`CREATE VIRTUAL TABLE IF NOT EXISTS iris_memory_fts USING fts5(text, tags, memory_id UNINDEXED);
+        CREATE VIRTUAL TABLE IF NOT EXISTS iris_session_fts USING fts5(content, chat_jid UNINDEXED, role UNINDEXED);`)
+      const mf=this.db.query<{c:number},[]>('SELECT COUNT(*) c FROM iris_memory_fts').get()?.c??0
+      if(!mf) this.db.exec(`INSERT INTO iris_memory_fts(text,tags,memory_id) SELECT text,tags_json,id FROM iris_memory`)
+    } catch { /* FTS5 unavailable: LIKE fallback stays */ }
     const cols=this.db.query<{name:string},[]>('PRAGMA table_info(iris_schedules)').all().map(r=>r.name)
     if(!cols.includes('last_run_ms')) this.db.exec('ALTER TABLE iris_schedules ADD COLUMN last_run_ms INTEGER')
     if(!cols.includes('actor')) this.db.exec('ALTER TABLE iris_schedules ADD COLUMN actor TEXT')
@@ -185,15 +196,21 @@ export class IrisDb {
            updated_at_ms = excluded.updated_at_ms`
       )
       .run(chatJid, JSON.stringify(messages), summary, Date.now())
+    try {
+      this.db.query('DELETE FROM iris_session_fts WHERE chat_jid=?').run(chatJid)
+      const ins=this.db.query('INSERT INTO iris_session_fts(content,chat_jid,role) VALUES (?,?,?)')
+      for(const m of messages) if(m.content) ins.run(m.content.slice(0,8000),chatJid,m.role)
+      if(summary) ins.run(summary.slice(0,8000),chatJid,'summary')
+    } catch {}
   }
 
   /** Delete every chat session; returns how many were cleared. Memory/schedules untouched. */
   clearAllSessions(): number {
-    return this.db.query('DELETE FROM iris_sessions').run().changes
+    const n=this.db.query('DELETE FROM iris_sessions').run().changes; try{this.db.exec('DELETE FROM iris_session_fts')}catch{}; return n
   }
 
   resetSession(chatJid: string): void {
-    this.db.query('DELETE FROM iris_sessions WHERE chat_jid = ?').run(chatJid)
+    this.db.query('DELETE FROM iris_sessions WHERE chat_jid = ?').run(chatJid); try{this.db.query('DELETE FROM iris_session_fts WHERE chat_jid=?').run(chatJid)}catch{}
   }
 
   wipeAll(): void {
@@ -205,6 +222,7 @@ export class IrisDb {
       DELETE FROM iris_jid_map;
       DELETE FROM iris_state;
       DELETE FROM iris_media_cache;
+      DELETE FROM iris_identities;
     `)
   }
 
@@ -213,10 +231,14 @@ export class IrisDb {
     const result = this.db
       .query('INSERT INTO iris_memory (text, tags_json, created_at_ms) VALUES (?, ?, ?)')
       .run(text, JSON.stringify(tags), Date.now())
-    return Number(result.lastInsertRowid)
+    const id=Number(result.lastInsertRowid)
+    try{this.db.query('INSERT INTO iris_memory_fts(text,tags,memory_id) VALUES (?,?,?)').run(text,tags.join(' '),id)}catch{}
+    return id
   }
 
   recallMemory(query: string, limit = 20): readonly MemoryRow[] {
+    const fts=this.searchMemoryFts(query,limit)
+    if(fts.length) return fts
     // Filter in SQL before LIMIT: limiting first only searched the newest
     // `limit` memories, so older matches were never recalled.
     const q = query.trim().toLowerCase()
@@ -240,7 +262,7 @@ export class IrisDb {
   }
 
   forgetMemory(id: number): boolean {
-    return this.db.query('DELETE FROM iris_memory WHERE id = ?').run(id).changes > 0
+    const ok=this.db.query('DELETE FROM iris_memory WHERE id = ?').run(id).changes > 0; try{this.db.query('DELETE FROM iris_memory_fts WHERE memory_id=?').run(id)}catch{}; return ok
   }
 
   // ---- Audit JSONL + SQLite ----
@@ -399,6 +421,34 @@ export class IrisDb {
     return rows.map(r=>r.file_path).filter((x):x is string=>!!x)
   }
 
+  private ftsQuery(q:string):string{return q.toLowerCase().replace(/[^a-z0-9 ]/g,' ').split(/\s+/).filter(Boolean).map(w=>`"${w}"*`).join(' OR ')}
+  searchMemoryFts(query:string,limit=20):MemoryRow[]{
+    const q=this.ftsQuery(query); if(!q) return []
+    try{
+      const rows=this.db.query<any,[string,number]>(`SELECT m.* FROM iris_memory_fts f JOIN iris_memory m ON m.id=f.memory_id WHERE iris_memory_fts MATCH ? ORDER BY rank LIMIT ?`).all(q,Math.min(Math.max(1,limit),200))
+      return rows.map(r=>({id:r.id,text:r.text,tags:JSON.parse(r.tags_json),createdAtMs:r.created_at_ms}))
+    }catch{return []}
+  }
+  searchSessions(query:string,limit=10):{chatJid:string;role:string;snippet:string}[]{
+    const q=this.ftsQuery(query); if(!q) return []
+    try{
+      return this.db.query<any,[string,number]>(`SELECT chat_jid,role,snippet(iris_session_fts,0,'[',']','…',12) snip FROM iris_session_fts WHERE iris_session_fts MATCH ? ORDER BY rank LIMIT ?`).all(q,limit)
+        .map(r=>({chatJid:r.chat_jid,role:r.role,snippet:r.snip}))
+    }catch{return []}
+  }
+  linkIdentity(channel:string,externalId:string,role:'owner'|'guest',label=''):void{
+    this.db.query(`INSERT INTO iris_identities(channel,external_id,role,label,created_at_ms) VALUES (?,?,?,?,?) ON CONFLICT(channel,external_id) DO UPDATE SET role=excluded.role,label=excluded.label`).run(channel,externalId,role,label,Date.now())
+  }
+  identityRole(channel:string,externalId:string):'owner'|'guest'|null{
+    const r=this.db.query<{role:string},[string,string]>('SELECT role FROM iris_identities WHERE channel=? AND external_id=?').get(channel,externalId)
+    return r?.role==='owner'?'owner':r?'guest':null
+  }
+  listIdentities():{channel:string;externalId:string;role:string;label:string}[]{
+    return this.db.query<any,[]>('SELECT * FROM iris_identities ORDER BY channel,external_id').all().map(r=>({channel:r.channel,externalId:r.external_id,role:r.role,label:r.label}))
+  }
+  unlinkIdentity(channel:string,externalId:string):boolean{
+    return this.db.query('DELETE FROM iris_identities WHERE channel=? AND external_id=?').run(channel,externalId).changes>0
+  }
   counts(): { readonly sessions: number; readonly memories: number; readonly schedules: number } {
     const one = (table: string): number =>
       Number(

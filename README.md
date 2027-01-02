@@ -6,7 +6,7 @@
 
 # Iris
 
-**A lean, WhatsApp-native AI agent.** OpenClaw/Hermes-class agent — sessions,
+**A lean AI agent — WhatsApp-native, now also Telegram + Discord.** OpenClaw/Hermes-class agent — sessions,
 memory, tools, skills, multiple AI providers — without the heavy gateway.
 Single Bun process, one SQLite file, WhatsApp powers exposed to the agent as
 tools instead of bot commands.
@@ -23,6 +23,15 @@ tools instead of bot commands.
 Agent frameworks got heavy: gateways, dashboards, gigabytes of RAM to answer
 a chat message. Iris goes the other way:
 
+- **Everywhere, lightweight** — WhatsApp (zapo) + raw zero-dependency
+  Telegram and Discord adapters (lazy-loaded only when tokens are set),
+  one core, identity linking (`/link`), native confirm buttons and
+  Discord slash commands. Same agent, ~7x lighter than heavy gateways
+- **Browser, vault, MCP, memory search** — launch-on-demand Chromium
+  browser tool (screenshot/text/click, RAM-guarded), AES-256-GCM secure
+  key vault, MCP client (stdio + HTTP), SQLite FTS5 memory/session
+  search (`/search`), and self-improving skills (agent writes lessons
+  into `workspace/skills/`)
 - **WhatsApp-first** — built on [zapo-js](https://zapo.to), a lightweight
   TypeScript WhatsApp protocol library (zero mandatory dependencies,
   optional Rust crypto accelerator), not a browser automation hack

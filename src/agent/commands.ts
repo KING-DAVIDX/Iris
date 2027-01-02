@@ -26,6 +26,8 @@ const HELP = [
   '🧩 /skills — available skills',
   '⏰ /schedule — cron jobs: list | add <cron> | <prompt> | delete <id>',
   '🧠 /memory <query> — search long-term memory',
+  '🔎 /search <query> — search memory + past sessions (FTS)',
+  '🔗 /link — owner code to link Telegram/Discord identity',
   '👋 /welcome — welcome guide',
   '⚡ /yolo — no-permission mode (owner only), /yolo off to disable',
   '🛑 /stop — shut down Iris (owner only)',
@@ -136,6 +138,22 @@ export async function handleCommand(
       return rows.length
         ? ['🧠 *Memories:*', ...rows.map((r) => `• #${r.id}: ${r.text}`)].join('\n')
         : '🧠 No matching memories.'
+    }
+    case '/search': {
+      if (!ctx.isOwner) return '🔒 Denied: owner only.'
+      if (!restText) return '🔎 Usage: /search <query>'
+      const mem=ctx.db.searchMemoryFts(restText,5); const ses=ctx.db.searchSessions(restText,5)
+      const lines=['🔎 *Search:* '+restText]
+      for(const r of mem) lines.push(`🧠 #${r.id}: ${r.text}`)
+      for(const r of ses) lines.push(`💬 ${r.chatJid} (${r.role}): ${r.snippet}`)
+      return lines.length>1?lines.join('\n'):'🔎 No matches.'
+    }
+    case '/link': {
+      // Handled by runtime when channel context present; owner code gen here.
+      if (!ctx.isOwner) return '🔒 Denied: owner only.'
+      const code=Math.random().toString(36).slice(2,8).toUpperCase()
+      ctx.db.setState('link_code', JSON.stringify({code,expiresAtMs:Date.now()+10*60_000}))
+      return `🔗 Link code: *${code}* (10 min)\nOn Telegram/Discord send: /link ${code}`
     }
     case '/yolo': {
       if (!ctx.isOwner) return '🔒 Denied: owner only.'

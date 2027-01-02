@@ -83,7 +83,21 @@ const envSchema = z.object({
   // Default off: Iris replies in text. Voice notes only when the user asks
   // (voice tool), unless the owner opts in: voice | always.
   IRIS_VOICE_REPLY: z.enum(['off','voice','always']).optional().default('off'),
-  IRIS_SKILLS_DIRS: csv
+  IRIS_SKILLS_DIRS: csv,
+  // Extra channels (lazy-loaded only when token set; WhatsApp-only pays nothing)
+  TELEGRAM_BOT_TOKEN: z.string().optional().default(''),
+  TELEGRAM_OWNER_ID: z.string().optional().default(''),
+  TELEGRAM_ALLOWED_IDS: csv,
+  DISCORD_BOT_TOKEN: z.string().optional().default(''),
+  DISCORD_APPLICATION_ID: z.string().optional().default(''),
+  DISCORD_OWNER_ID: z.string().optional().default(''),
+  DISCORD_ALLOWED_IDS: csv,
+  IRIS_WHATSAPP: z.enum(['on','off','']).optional().default(''),
+  IRIS_VAULT_KEY: z.string().optional().default(''),
+  IRIS_CHROMIUM_PATH: z.string().optional().default(''),
+  IRIS_BROWSER_ALLOW_LOCAL: z.enum(['1','0','']).optional().default(''),
+  IRIS_MCP_SERVERS_JSON: z.string().optional().default(''),
+  IRIS_MCP_TRUSTED: csv
 })
 
 export type IrisEnv = z.infer<typeof envSchema>
@@ -188,7 +202,10 @@ export const DEFAULT_TOOL_PERMISSIONS: readonly string[] = [
   'whatsapp',
   'memory',
   'schedule',
-  'skill'
+  'skill',
+  'browser',
+  'vault',
+  'mcp'
 ]
 
 export function digitsOnly(value: string): string {
@@ -222,7 +239,7 @@ export function loadConfig(
   // Fail fast: at least one owner identifier must be configured.
   const phoneJid = normalizePhoneJid(e.OWNER_NUMBER)
   const lidJid = normalizeLidJid(e.OWNER_LID)
-  if (!phoneJid && !lidJid && !e.DELEGATE_TOKEN) {
+  if (!phoneJid && !lidJid && !e.DELEGATE_TOKEN && !e.TELEGRAM_OWNER_ID && !e.DISCORD_OWNER_ID) {
     throw new Error(
       'Owner access is not configured. Set OWNER_NUMBER and/or OWNER_LID (and optionally DELEGATE_TOKEN) in .env'
     )

@@ -46,7 +46,7 @@ export class AgentLoop {
     this.deps = deps
   }
 
-  async run(actor: string, chatJid: string, userText: string, opts: { send?: boolean; quote?: unknown; images?: readonly ChatImage[] } = {}): Promise<string> {
+  async run(actor: string, chatJid: string, userText: string, opts: { send?: boolean; quote?: unknown; images?: readonly ChatImage[]; confirm?: (d:string)=>Promise<boolean>; isOwner?: boolean } = {}): Promise<string> {
     const {
       session,
       providers,
@@ -75,12 +75,12 @@ export class AgentLoop {
 
     const toolCtx: ToolContext = {
       actor,
-      isOwner: this.deps.isOwner?.(actor) ?? false,
+      isOwner: opts.isOwner ?? this.deps.isOwner?.(actor) ?? false,
       chatJid,
       audit,
       log,
       transport,
-      confirm,
+      confirm: opts.confirm ?? confirm,
       raw: transport.raw,
       resolveMessageEvent: this.deps.resolveMessageEvent
     }

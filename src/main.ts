@@ -35,6 +35,12 @@ import { synthesize, transcribe, voiceConfigured } from './voice'
 import { documentText, imageMeta, toChatImage } from './media'
 import type { ChatImage } from './providers/types'
 import { VisionCache, rawMediaKind, visionNote } from './vision-cache'
+import { createBrowserTool } from './tools/browser'
+import { createVaultTool } from './tools/vault'
+import { createMcpTool } from './tools/mcp'
+import { parseMcpServers } from './mcp/client'
+import { createLearnTool } from './tools/learn'
+import type { ChannelAdapter, ChannelMessage } from './channels/types'
 
 const BACKOFF_MIN_MS = 2_000
 const BACKOFF_MAX_MS = 60_000
@@ -67,6 +73,8 @@ export class IrisRuntime {
   readonly heartbeat: Heartbeat
   readonly visionCache: VisionCache
   private healthServer: ReturnType<typeof Bun.serve> | null = null
+  private readonly channels: ChannelAdapter[] = []
+  private readonly channelConfirmations = new Map<string, PendingConfirmation>()
 
   private running = false
   private permanentlyStopped = false
@@ -101,6 +109,11 @@ export class IrisRuntime {
     this.tools.register(createSkillTool(this.skills))
     this.tools.register(createScheduleTool(this.db))
     this.tools.register(createVoiceTool(this.config))
+    this.tools.register(createBrowserTool({dataDir:this.config.dataDir,workspaceDir:this.config.workspaceDir,chromiumPath:this.config.env.IRIS_CHROMIUM_PATH||undefined,allowLocal:this.config.env.IRIS_BROWSER_ALLOW_LOCAL==='1'}))
+    this.tools.register(createVaultTool({dataDir:this.config.dataDir,masterKey:this.config.env.IRIS_VAULT_KEY||undefined}))
+    this.tools.register(createLearnTool(this.config.workspaceDir))
+    try { this.tools.register(createMcpTool(parseMcpServers(this.config.env.IRIS_MCP_SERVERS_JSON), this.config.env.IRIS_MCP_TRUSTED)) }
+    catch (err) { this.log.warn({ err }, 'MCP config invalid; mcp tool disabled') }
     this.tools.register(createWhatsAppMessageTool())
     this.tools.register(createWhatsAppChannelTool([this.config.workspaceDir, this.config.dataDir]))
     this.tools.register(createWhatsAppStatusTool())
@@ -517,6 +530,76 @@ export class IrisRuntime {
     })
   }
 
+  private async startChannels(): Promise<void> {
+    const e=this.config.env
+    if (e.TELEGRAM_BOT_TOKEN) {
+      const { TelegramAdapter } = await import('./channels/telegram')
+      const adapter=new TelegramAdapter(e.TELEGRAM_BOT_TOKEN)
+      this.channels.push(adapter)
+      await adapter.start((m)=>this.handleChannelMessage(adapter,m),(chatId,senderId,ok)=>this.resolveChannelConfirm('telegram',chatId,senderId,ok))
+      this.log.info('telegram channel started')
+    }
+    if (e.DISCORD_BOT_TOKEN) {
+      const { DiscordAdapter } = await import('./channels/discord')
+      const adapter=new DiscordAdapter(e.DISCORD_BOT_TOKEN,{applicationId:e.DISCORD_APPLICATION_ID||undefined})
+      this.channels.push(adapter)
+      await adapter.start((m)=>this.handleChannelMessage(adapter,m),(chatId,senderId,ok)=>this.resolveChannelConfirm('discord',chatId,senderId,ok))
+      this.log.info('discord channel started')
+    }
+  }
+  private resolveChannelConfirm(channel:string,chatId:string,senderId:string,approved:boolean):void{
+    const key=`${channel}:${chatId}`; const pending=this.channelConfirmations.get(key)
+    if(!pending) return
+    // Only owner-role sender may answer (checked again here).
+    if(this.channelRole(channel,senderId)!=='owner') return
+    this.channelConfirmations.delete(key); pending.resolve(approved)
+  }
+  private channelRole(channel:string,senderId:string):'owner'|'guest'|null{
+    const e=this.config.env
+    if(channel==='telegram'){
+      if(e.TELEGRAM_OWNER_ID && senderId===e.TELEGRAM_OWNER_ID) return 'owner'
+      if(e.TELEGRAM_ALLOWED_IDS.includes(senderId)) return 'guest'
+    }
+    if(channel==='discord'){
+      if(e.DISCORD_OWNER_ID && senderId===e.DISCORD_OWNER_ID) return 'owner'
+      if(e.DISCORD_ALLOWED_IDS.includes(senderId)) return 'guest'
+    }
+    return this.db.identityRole(channel,senderId)
+  }
+  private confirmChannel(adapter:ChannelAdapter,chatId:string,description:string,force=false):Promise<boolean>{
+    if(!force && isYoloOn(this.db,this.ownerChatJid())) return Promise.resolve(true)
+    const key=`${adapter.kind}:${chatId}`
+    this.channelConfirmations.get(key)?.resolve(false)
+    return new Promise<boolean>((resolve)=>{
+      const timer=setTimeout(()=>{if(this.channelConfirmations.get(key)?.resolve===resolve){this.channelConfirmations.delete(key);resolve(false)}},60_000)
+      this.channelConfirmations.set(key,{description,resolve:(v)=>{clearTimeout(timer);resolve(v)},expiresAtMs:Date.now()+60_000})
+      void adapter.sendConfirm(chatId,description).catch(()=>{this.channelConfirmations.delete(key);resolve(false)})
+    })
+  }
+  private async handleChannelMessage(adapter:ChannelAdapter,msg:ChannelMessage):Promise<void>{
+    const chatKey=`${adapter.kind}:${msg.chatId}`
+    // Identity linking: /link CODE from any sender with a fresh owner code.
+    const linkMatch=/^\/link\s+(\S+)$/i.exec(msg.text.trim())
+    if(linkMatch){
+      let ok=false
+      try{const saved=JSON.parse(this.db.getState('link_code')??'null'); ok=!!saved&&saved.code===(linkMatch[1]??'').toUpperCase()&&saved.expiresAtMs>Date.now()}catch{}
+      if(ok){this.db.linkIdentity(adapter.kind,msg.senderId,'owner',msg.senderName??'');this.db.setState('link_code','')}
+      await adapter.sendText(msg.chatId,ok?'🔗 ✅ Linked as owner. Full Iris powers here now.':'🔗 Invalid or expired code. Owner: send /link on WhatsApp for a fresh code.')
+      return
+    }
+    const role=this.channelRole(adapter.kind,msg.senderId)
+    this.audit.record({actor:`${adapter.kind}:${msg.senderId}`,kind:'access',action:'message',target:chatKey,allowed:!!role,detail:{role:role??'denied',messageId:msg.id}})
+    if(!role) return
+    const isOwner=role==='owner'
+    if(msg.isGroup && !msg.mentionsBot && !msg.replyToBot && !/\biris\b/i.test(msg.text) && !(isOwner&&msg.text.trimStart().startsWith('/'))) return
+    const actor=isOwner?(this.ownerChatJid()||`${adapter.kind}:${msg.senderId}`):`${adapter.kind}:${msg.senderId}`
+    const confirm=(d:string,force?:boolean)=>this.confirmChannel(adapter,msg.chatId,d,force)
+    await adapter.sendTyping?.(msg.chatId).catch(()=>undefined)
+    const commandReply=await handleCommand(msg.text,{chatJid:chatKey,actor,db:this.db,providers:this.providers,skills:this.skills.list(),isOwner,confirm,yoloKey:this.ownerChatJid(),logout:async()=>{},stop:()=>{this.permanentlyStopped=true;void this.shutdown().then(()=>process.exit(0))}})
+    if(commandReply!==null){await adapter.sendText(msg.chatId,commandReply);return}
+    const reply=await this.agent.run(actor,chatKey,msg.text,{send:false,isOwner,confirm:(d)=>confirm(d)})
+    if(reply) await adapter.sendText(msg.chatId,reply)
+  }
   private scheduleReconnect(): void {
     if (this.connecting || this.permanentlyStopped || !this.running) return
     const base = Math.min(BACKOFF_MAX_MS, BACKOFF_MIN_MS * 2 ** this.reconnectAttempt)
@@ -531,6 +614,7 @@ export class IrisRuntime {
 
   start(): void {
     this.running = true
+    void this.startChannels().catch((err)=>this.log.warn({err},'channel start failed'))
     this.scheduler.start()
     this.heartbeat.start()
     try {
@@ -542,6 +626,7 @@ export class IrisRuntime {
   }
 
   async connect(): Promise<void> {
+    if (this.config.env.IRIS_WHATSAPP === 'off') { this.log.info('WhatsApp disabled (IRIS_WHATSAPP=off)'); return }
     if (this.permanentlyStopped || this.connecting || this.shutdownPromise) return
     this.connecting = this.transport.connect().finally(() => {
       this.connecting = null
@@ -560,6 +645,7 @@ export class IrisRuntime {
     this.shutdownPromise = (async () => {
       this.log.info('shutting down')
       this.scheduler.stop(); this.heartbeat.stop(); this.healthServer?.stop()
+      for (const ch of this.channels) await ch.stop().catch(()=>undefined)
       try {
         await this.transport.disconnect()
       } catch (err) {
