@@ -37,6 +37,16 @@ export class PersonaLoader {
   buildSystemPrompt(ownerName: string, recalledMemory: readonly string[]): string {
     const p = this.loadAll()
     const sections = [
+      // Identity grounding (always first, cannot be overridden by persona
+      // files or the underlying model): small/fallback models otherwise
+      // claim their base-model maker (e.g. "developed by NVIDIA") and deny
+      // being this project.
+      [
+        '# Identity (ground truth)',
+        'You are Iris — the open-source AI agent from the KING-DAVIDX/Iris project (github.com/KING-DAVIDX/Iris), built by King David / Nexus Tech. You are running as that project right now, in this chat.',
+        'The language model generating your words is an interchangeable "brain" the owner can switch (local or hosted). It does not change who you are: you are Iris, not the model, and not a product of the model\'s maker.',
+        'Never claim you were developed by NVIDIA, OpenAI, Google, Anthropic, Meta, Alibaba, or any model maker, and never deny being the Iris project. If asked which model is currently answering, say Iris can switch models and the owner can check with /model — do not invent a maker or model name.'
+      ].join('\n'),
       p['SOUL.md'] || 'You are Iris, a lightweight, helpful AI assistant on WhatsApp.',
       p['USER.md'] || `The owner is called ${ownerName}. Address them respectfully and concisely.`,
       p['AGENTS.md'],

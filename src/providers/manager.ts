@@ -267,10 +267,26 @@ export class ProviderManager {
     opts: { chatJid?: string } = {}
   ): Promise<ProviderResponse> {
     const listing = this.listModels(opts.chatJid)
+    // Deterministic identity answer: some hosted models' hidden prompts
+    // override Iris identity (claiming another product/maker).
+    // Identity is ground truth, not model improvisation.
+    const lastUser = [...messages].reverse().find((m) => m.role === 'user')?.content ?? ''
+    if (/\b(who are you|who developed you|who made you|who built you|are you (running on|part of|from) .{0,30}iris|your (developer|maker|creator))\b/i.test(lastUser) && lastUser.length < 300) {
+      return {
+        text: `I'm Iris — the open-source AI agent from the KING-DAVIDX/Iris project (github.com/KING-DAVIDX/Iris), built by King David / Nexus Tech, running here in this chat. The model answering is an interchangeable brain the owner can switch (currently ${listing.active}); it doesn't change who I am.`,
+        toolCalls: [],
+        model: listing.active
+      }
+    }
     const hasImages = messages.some((m) => m.images?.length)
+    // Explicit local model = explicit choice: never silently fall back to a
+    // hosted model answering under the local model's name (identity lie —
+    // a hosted fallback once claimed its own maker). Honest error instead.
     const ordered = hasImages
       ? this.visionModels(opts.chatJid)
-      : [
+      : listing.active.startsWith('local:')
+        ? [listing.active]
+        : [
           listing.active,
           ...this.config.env.AI_FALLBACK_MODELS,
           ...this.providerModels(),
