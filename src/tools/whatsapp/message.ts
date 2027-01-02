@@ -29,6 +29,7 @@ export function createWhatsAppMessageTool(): IrisTool<typeof inputSchema> {
     name: 'whatsapp_message',
     description:
       'Send or manage WhatsApp messages: send text, reply, react, create a poll, revoke (delete for everyone), pin, or unpin.',
+    ownerOnly: true,
     permission: 'whatsapp',
     schema: inputSchema,
     async execute(input, ctx) {

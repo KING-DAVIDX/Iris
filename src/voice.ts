@@ -15,7 +15,7 @@ export function voiceConfigured(config:IrisConfig){return {stt:Boolean(config.en
 export async function transcribe(config:IrisConfig,bytes:Uint8Array,ext='ogg'):Promise<string|null>{
   const cmd=config.env.WHISPER_CMD.trim(); if(!cmd) return null
   const dir=join(config.dataDir,'voice'); mkdirSync(dir,{recursive:true})
-  const file=join(dir,`in-${Date.now()}.${ext.replace(/\W/g,'')||'ogg'}`); writeFileSync(file,bytes)
+  const file=join(dir,`in-${Date.now()}-${crypto.randomUUID()}.${ext.replace(/\W/g,'')||'ogg'}`); writeFileSync(file,bytes)
   try{ return (await runHook(cmd,file))||null }finally{ rmSync(file,{force:true}) }
 }
 /** TTS_CMD receives text on stdin + output file path as last arg, writes audio.
@@ -23,7 +23,7 @@ export async function transcribe(config:IrisConfig,bytes:Uint8Array,ext='ogg'):P
 export async function synthesize(config:IrisConfig,text:string):Promise<Uint8Array|null>{
   const cmd=config.env.TTS_CMD.trim(); if(!cmd||!text.trim()) return null
   const dir=join(config.dataDir,'voice'); mkdirSync(dir,{recursive:true})
-  const file=join(dir,`out-${Date.now()}.ogg`)
+  const file=join(dir,`out-${Date.now()}-${crypto.randomUUID()}.ogg`)
   try{ await runHook(cmd,file,text.slice(0,2000)); return new Uint8Array(readFileSync(file)) }
   finally{ rmSync(file,{force:true}) }
 }

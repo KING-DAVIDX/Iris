@@ -22,17 +22,21 @@ export function isPrivateIp(ip: string): boolean {
       a === 0 || a === 10 || a === 127 ||
       (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) ||
       (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127) ||
+      (a === 192 && b === 0) || (a === 198 && (b === 18 || b === 19)) ||
       a >= 224
     )
   }
   const lower = ip.toLowerCase()
+  // IPv4-mapped IPv6 (::ffff:a.b.c.d) inherits the IPv4 verdict.
+  const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(lower)
+  if (mapped?.[1]) return isPrivateIp(mapped[1])
   return (
     lower === '::1' || lower === '::' ||
     lower.startsWith('fe8') || lower.startsWith('fe9') ||
     lower.startsWith('fea') || lower.startsWith('feb') ||
     lower.startsWith('fc') || lower.startsWith('fd') ||
-    lower.startsWith('::ffff:127.') || lower.startsWith('::ffff:10.') ||
-    lower.startsWith('::ffff:192.168.')
+    lower.startsWith('64:ff9b:') || lower.startsWith('100::') ||
+    lower.startsWith('2001:db8:')
   )
 }
 
@@ -101,14 +105,48 @@ export function parseDuckDuckGo(html: string, limit: number): SearchResult[] {
   return results
 }
 
-async function fetchPublic(rawUrl: string): Promise<{ url: string; text: string; contentType: string }> {
+/** Read a response body with a hard byte cap (never buffer unbounded). */
+export async function readCapped(res: Response, maxBytes: number): Promise<Uint8Array> {
+  const declared = Number(res.headers.get('content-length') ?? 0)
+  if (declared > maxBytes) throw new Error(`Response too large (${declared}B > ${maxBytes}B cap).`)
+  if (!res.body) {
+    const buf = new Uint8Array(await res.arrayBuffer())
+    if (buf.length > maxBytes) throw new Error(`Response too large (>${maxBytes}B cap).`)
+    return buf
+  }
+  const reader = res.body.getReader()
+  const chunks: Uint8Array[] = []
+  let total = 0
+  for (;;) {
+    const { done, value } = await reader.read()
+    if (done) break
+    total += value.length
+    if (total > maxBytes) {
+      await reader.cancel().catch(() => undefined)
+      throw new Error(`Response too large (>${maxBytes}B cap).`)
+    }
+    chunks.push(value)
+  }
+  const out = new Uint8Array(total)
+  let offset = 0
+  for (const chunk of chunks) { out.set(chunk, offset); offset += chunk.length }
+  return out
+}
+
+/** SSRF-guarded fetch returning capped bytes. Every redirect hop is
+ *  re-validated against private/loopback addresses. */
+export async function fetchPublicBytes(
+  rawUrl: string,
+  maxBytes: number,
+  timeoutMs = TIMEOUT_MS
+): Promise<{ url: string; bytes: Uint8Array; contentType: string }> {
   let current = rawUrl
   for (let hop = 0; hop <= 5; hop++) {
     const url = await assertPublicUrl(current)
     const res = await fetch(url, {
       redirect: 'manual',
-      signal: AbortSignal.timeout(TIMEOUT_MS),
-      headers: { 'user-agent': UA, accept: 'text/html,text/plain,application/json;q=0.9,*/*;q=0.5' }
+      signal: AbortSignal.timeout(timeoutMs),
+      headers: { 'user-agent': UA, accept: '*/*' }
     })
     if (res.status >= 300 && res.status < 400) {
       const location = res.headers.get('location')
@@ -117,11 +155,15 @@ async function fetchPublic(rawUrl: string): Promise<{ url: string; text: string;
       continue
     }
     if (!res.ok) throw new Error(`HTTP ${res.status} from ${url.hostname}`)
-    const buf = new Uint8Array(await res.arrayBuffer())
-    const text = new TextDecoder().decode(buf.slice(0, MAX_BYTES))
-    return { url: url.toString(), text, contentType: res.headers.get('content-type') ?? '' }
+    const bytes = await readCapped(res, maxBytes)
+    return { url: url.toString(), bytes, contentType: res.headers.get('content-type') ?? '' }
   }
   throw new Error('Too many redirects.')
+}
+
+async function fetchPublic(rawUrl: string): Promise<{ url: string; text: string; contentType: string }> {
+  const { url, bytes, contentType } = await fetchPublicBytes(rawUrl, MAX_BYTES)
+  return { url, text: new TextDecoder().decode(bytes), contentType }
 }
 
 export function createWebTool(): IrisTool<typeof inputSchema> {

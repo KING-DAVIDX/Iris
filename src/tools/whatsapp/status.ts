@@ -17,6 +17,7 @@ export function createWhatsAppStatusTool(): IrisTool<typeof inputSchema> {
     name: 'whatsapp_status',
     description:
       'WhatsApp Status (24h broadcast): post_text, revoke, set_privacy (contacts/allowlist/denylist/close_friends), mute/unmute a contact\'s status. Posting asks owner confirmation.',
+    ownerOnly: true,
     permission: 'whatsapp',
     schema: inputSchema,
     async execute(input, ctx) {

@@ -49,6 +49,8 @@ export interface ScheduleRow {
   readonly createdAtMs: number
   readonly enabled: boolean
   readonly lastRunMs?: number | null
+  /** Who created the job; fired turns run as this actor (delegate stays gated). */
+  readonly actor?: string | null
 }
 
 export interface MediaCacheRow {
@@ -138,6 +140,7 @@ export class IrisDb {
     `)
     const cols=this.db.query<{name:string},[]>('PRAGMA table_info(iris_schedules)').all().map(r=>r.name)
     if(!cols.includes('last_run_ms')) this.db.exec('ALTER TABLE iris_schedules ADD COLUMN last_run_ms INTEGER')
+    if(!cols.includes('actor')) this.db.exec('ALTER TABLE iris_schedules ADD COLUMN actor TEXT')
   }
 
   close(): void {
@@ -184,6 +187,11 @@ export class IrisDb {
       .run(chatJid, JSON.stringify(messages), summary, Date.now())
   }
 
+  /** Delete every chat session; returns how many were cleared. Memory/schedules untouched. */
+  clearAllSessions(): number {
+    return this.db.query('DELETE FROM iris_sessions').run().changes
+  }
+
   resetSession(chatJid: string): void {
     this.db.query('DELETE FROM iris_sessions WHERE chat_jid = ?').run(chatJid)
   }
@@ -209,24 +217,26 @@ export class IrisDb {
   }
 
   recallMemory(query: string, limit = 20): readonly MemoryRow[] {
-    const rows = this.db
-      .query<{ id: number; text: string; tags_json: string; created_at_ms: number }, [number]>(
-        'SELECT * FROM iris_memory ORDER BY created_at_ms DESC LIMIT ?'
-      )
-      .all(Math.min(Math.max(1, limit), 200))
+    // Filter in SQL before LIMIT: limiting first only searched the newest
+    // `limit` memories, so older matches were never recalled.
     const q = query.trim().toLowerCase()
-    return rows
-      .map((r) => ({
-        id: r.id,
-        text: r.text,
-        tags: JSON.parse(r.tags_json) as string[],
-        createdAtMs: r.created_at_ms
-      }))
-      .filter((r) =>
-        q.length === 0
-          ? true
-          : r.text.toLowerCase().includes(q) || r.tags.some((t) => t.toLowerCase().includes(q))
+    const like = `%${q.replace(/[\\%_]/g, '\\$&')}%`
+    const rows = this.db
+      .query<
+        { id: number; text: string; tags_json: string; created_at_ms: number },
+        [string, string, number]
+      >(
+        `SELECT * FROM iris_memory
+         WHERE lower(text) LIKE ? ESCAPE '\\' OR lower(tags_json) LIKE ? ESCAPE '\\'
+         ORDER BY created_at_ms DESC LIMIT ?`
       )
+      .all(like, like, Math.min(Math.max(1, limit), 200))
+    return rows.map((r) => ({
+      id: r.id,
+      text: r.text,
+      tags: JSON.parse(r.tags_json) as string[],
+      createdAtMs: r.created_at_ms
+    }))
   }
 
   forgetMemory(id: number): boolean {
@@ -255,12 +265,13 @@ export class IrisDb {
   upsertSchedule(row: ScheduleRow): void {
     this.db
       .query(
-        `INSERT INTO iris_schedules (id, chat_jid, cron, prompt, created_at_ms, enabled)
-         VALUES (?, ?, ?, ?, ?, ?)
+        `INSERT INTO iris_schedules (id, chat_jid, cron, prompt, created_at_ms, enabled, actor)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
-           cron = excluded.cron, prompt = excluded.prompt, enabled = excluded.enabled`
+           cron = excluded.cron, prompt = excluded.prompt, enabled = excluded.enabled,
+           actor = COALESCE(excluded.actor, iris_schedules.actor)`
       )
-      .run(row.id, row.chatJid, row.cron, row.prompt, row.createdAtMs, row.enabled ? 1 : 0)
+      .run(row.id, row.chatJid, row.cron, row.prompt, row.createdAtMs, row.enabled ? 1 : 0, row.actor ?? null)
   }
 
   listSchedules(chatJid?: string): readonly ScheduleRow[] {
@@ -273,6 +284,8 @@ export class IrisDb {
             prompt: string
             created_at_ms: number
             enabled: number
+            actor: string | null
+            last_run_ms: number | null
           }, [string]>('SELECT * FROM iris_schedules WHERE chat_jid = ?')
           .all(chatJid)
       : this.db
@@ -284,6 +297,8 @@ export class IrisDb {
               prompt: string
               created_at_ms: number
               enabled: number
+              actor: string | null
+              last_run_ms: number | null
             },
             []
           >('SELECT * FROM iris_schedules')
@@ -294,7 +309,9 @@ export class IrisDb {
       cron: r.cron,
       prompt: r.prompt,
       createdAtMs: r.created_at_ms,
-      enabled: r.enabled === 1
+      enabled: r.enabled === 1,
+      actor: r.actor,
+      lastRunMs: r.last_run_ms
     }))
   }
 

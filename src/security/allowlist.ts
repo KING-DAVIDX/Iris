@@ -2,7 +2,7 @@ import type { IrisConfig } from '../config'
 import { digitsOnly, normalizeLidJid, normalizePhoneJid } from '../config'
 import type { IrisDb } from '../db'
 import type { IrisLogger } from '../log'
-import { bareJid, jidKind, stripDevice } from '../transport/port'
+import { jidKind, stripDevice } from '../transport/port'
 
 export interface AccessDecision {
   readonly allowed: boolean
@@ -26,8 +26,10 @@ export class Allowlist {
     if (config.owner.phoneJid) {
       this.ownIds.add(config.owner.phoneJid)
       db.upsertAllowlist(config.owner.phoneJid, 'pn', 'OWNER_NUMBER')
-      const pn = bareJid(config.owner.phoneJid)
-      if (pn) this.ownIds.add(`${pn}@lid`)
+      // NOTE: a LID's digits are NOT the phone number. Never synthesize
+      // `<phone>@lid` — that would trust a stranger whose LID happens to
+      // carry those digits. Owner LID is trusted only via OWNER_LID or a
+      // PN<->LID pair learned from real message metadata.
     }
     if (config.owner.lidJid) {
       this.ownIds.add(config.owner.lidJid)
@@ -56,24 +58,23 @@ export class Allowlist {
     alternates: readonly string[] = []
   ): AccessDecision {
     const { text, hasToken } = this.stripDelegateToken(rawText)
+    // Exact JIDs only: phone digits and LID digits live in different
+    // namespaces, so expanding one into the other is an impersonation hole.
     const candidates = new Set<string>()
     for (const jid of [senderJid, ...alternates]) {
       if (!jid) continue
-      const clean = stripDevice(jid)
-      candidates.add(clean)
-      const digits = bareJid(clean)
-      if (digits) {
-        candidates.add(`${digits}@s.whatsapp.net`)
-        candidates.add(`${digits}@lid`)
-      }
+      const kind = jidKind(stripDevice(jid))
+      if (kind === 'pn' || kind === 'lid') candidates.add(stripDevice(jid))
     }
 
-    // Cache PN <-> LID pairs observed in message metadata.
+    // Cache PN <-> LID pairs observed in message metadata (one of each kind
+    // only — never link a sender to a group/channel/chat JID).
     if (alternates.length) {
       const primary = stripDevice(senderJid)
       for (const alt of alternates) {
         const clean = stripDevice(alt)
-        if (clean && clean !== primary && (jidKind(primary) === 'lid' || jidKind(clean) === 'lid')) {
+        const kinds = new Set([jidKind(primary), jidKind(clean)])
+        if (clean && clean !== primary && kinds.has('pn') && kinds.has('lid')) {
           this.db.linkJids(primary, clean)
         }
       }
@@ -119,13 +120,6 @@ export class Allowlist {
     const resolved = this.db.resolveJid(clean)
     if (resolved && this.ownIds.has(resolved)) return resolved
     if (this.ownIds.has(clean)) return clean
-    const digits = bareJid(clean)
-    if (digits) {
-      const phone = `${digits}@s.whatsapp.net`
-      const lid = `${digits}@lid`
-      if (this.ownIds.has(phone)) return phone
-      if (this.ownIds.has(lid)) return lid
-    }
     return clean
   }
 }

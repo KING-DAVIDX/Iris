@@ -54,6 +54,36 @@ export class ProviderManager {
   /** Models that failed auth/billing (401/402): skip for 10 min so fallback
    *  chains don't burn time on dead providers every turn. */
   private readonly deadUntil = new Map<string, number>()
+  /** Consecutive transient failures per model (circuit breaker). */
+  private readonly transientFails = new Map<string, number>()
+
+  private noteSuccess(name: string): void { this.transientFails.delete(name) }
+  private noteFailure(name: string, msg: string): void {
+    if (/401|402|403/.test(msg) || (/image|vision|multimodal/i.test(msg) && /not support|unsupported|invalid|unknown/i.test(msg))) {
+      this.deadUntil.set(name, Date.now() + 600_000)
+      return
+    }
+    if (/503|429|overload|timeout|aborted|ECONNRESET|fetch failed/i.test(msg)) {
+      const fails = (this.transientFails.get(name) ?? 0) + 1
+      this.transientFails.set(name, fails)
+      // Two transient failures in a row: stop hammering it for 2 minutes.
+      if (fails >= 2) this.deadUntil.set(name, Date.now() + 120_000)
+    }
+  }
+  private isCircuitOpen(name: string): boolean {
+    return (this.deadUntil.get(name) ?? 0) > Date.now()
+  }
+
+  /** May the keyless freellm service receive this conversation as a last
+   *  resort? Only when it is the chosen/default model (no real provider),
+   *  or the owner explicitly opted in. */
+  private freellmFallbackAllowed(active: string): boolean {
+    if (this.config.env.IRIS_FREELLM_FALLBACK === 'on') return true
+    if (this.config.env.IRIS_FREELLM_FALLBACK === 'off') return false
+    const hasReal = this.providerModels().length > 0 ||
+      Boolean(this.config.env.AI_API_KEY || this.config.env.ANTHROPIC_API_KEY || this.config.env.GEMINI_API_KEY)
+    return !hasReal || active === FREELLM_MODEL || active === 'free-ai'
+  }
 
   constructor(config: IrisConfig, db: IrisDb, logger: IrisLogger) {
     this.config = config
@@ -200,25 +230,27 @@ export class ProviderManager {
         ? 'Overview only, max 2 short sentences: what character/subject, expression/mood, any big text. No detail list.'
         : `Overview only, max 3 short sentences: main subject/scene, mood, any big readable text. No detail list.${caption?` Caption: ${caption}`:''}`)
     let lastError: unknown
+    const deadline = Date.now() + (detail ? 120_000 : 75_000)
     for(const name of models){
+      if (Date.now() > deadline) break
       for(let attempt=1;attempt<=2;attempt++){
-        if((this.deadUntil.get(name)??0)>Date.now()) break
+        if(this.isCircuitOpen(name) || Date.now() > deadline) break
         try{
-          const res=await this.build(name, detail ? 60_000 : 55_000).chat([
+          const res=await this.build(name, detail ? 45_000 : 25_000).chat([
             {role:'system',content:'You are a precise vision describer. Output only the description, no preamble.'},
             {role:'user',content:prompt,images}
           ],[],{maxTokens: detail ? 800 : 200})
           const description=res.text.trim()
-          if(description) return {description:description.slice(0, detail ? 4000 : 1200),model:name}
+          if(description) { this.noteSuccess(name); return {description:description.slice(0, detail ? 4000 : 1200),model:name} }
           throw new Error('empty vision description')
         }catch(err){
           lastError=err
           const msg=err instanceof Error?err.message:String(err)
-          const transient=/503|429|overload|ECONNRESET|fetch failed/i.test(msg)
+          const transient=/503|429|overload|timeout|aborted|ECONNRESET|fetch failed/i.test(msg)
           this.log.warn({err,model:name,attempt},'aux vision failed')
-          if(/401|402/.test(msg) || /image|vision|multimodal/i.test(msg) && /not support|unsupported|invalid|unknown/i.test(msg)) this.deadUntil.set(name, Date.now()+600_000)
-          if(!transient||attempt===2) break
-          await new Promise(r=>setTimeout(r,3000))
+          this.noteFailure(name, msg)
+          if(!transient||attempt===2||this.isCircuitOpen(name)) break
+          await new Promise(r=>setTimeout(r,1500))
         }
       }
     }
@@ -242,27 +274,29 @@ export class ProviderManager {
           listing.active,
           ...this.config.env.AI_FALLBACK_MODELS,
           ...this.providerModels(),
-          FREELLM_MODEL
+          ...(this.freellmFallbackAllowed(listing.active) ? [FREELLM_MODEL] : [])
         ].filter((m, i, arr) => m && arr.indexOf(m) === i)
 
     let lastError: unknown
     for (const name of ordered) {
-      if ((this.deadUntil.get(name) ?? 0) > Date.now()) continue
+      if (this.isCircuitOpen(name)) continue
       // Vision providers (sandbase) overload with transient 503s: retry
       // with backoff before giving up / falling to honest text-only.
       const attempts = hasImages && isVisionModel(name) ? 2 : 1
       for (let attempt = 1; attempt <= attempts; attempt++) {
         try {
-          const provider = this.build(name, hasImages ? 60_000 : undefined)
-          return await provider.chat(messages, tools)
+          const provider = this.build(name, hasImages ? 45_000 : undefined)
+          const response = await provider.chat(messages, tools)
+          this.noteSuccess(name)
+          return response
         } catch (err) {
           lastError = err
           const msg = err instanceof Error ? err.message : String(err)
           const transient = /503|429|overload|timeout|aborted|ECONNRESET|fetch failed/i.test(msg)
-          if (/401|402/.test(msg) || (/image|vision|multimodal/i.test(msg) && /not support|unsupported|invalid|unknown/i.test(msg))) this.deadUntil.set(name, Date.now() + 600_000)
+          this.noteFailure(name, msg)
           this.log.warn({ err, model: name, attempt }, 'model failed')
-          if (!transient || attempt === attempts) break
-          await new Promise((r) => setTimeout(r, 5000))
+          if (!transient || attempt === attempts || this.isCircuitOpen(name)) break
+          await new Promise((r) => setTimeout(r, 2000))
         }
       }
     }

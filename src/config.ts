@@ -47,6 +47,10 @@ const envSchema = z.object({
   // go straight to a vision-capable main model. auto = direct if active
   // model can see, else aux.
   AI_VISION_MODE: z.enum(['aux','direct','auto']).optional().default('aux'),
+  // Privacy: when real providers are configured, do NOT silently fall back
+  // to the keyless freellm service (conversation would leave to a third
+  // party) unless the owner opts in with IRIS_FREELLM_FALLBACK=on.
+  IRIS_FREELLM_FALLBACK: z.enum(['on','off','']).optional().default(''),
 
   IRIS_PAIRING_NUMBER: z.string().optional().default(''),
   IRIS_SESSION_ID: z.string().min(1).optional().default('iris'),

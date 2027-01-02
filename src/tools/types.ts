@@ -24,6 +24,8 @@ export interface IrisTool<TSchema extends z.ZodTypeAny = z.ZodTypeAny> {
   readonly description: string
   /** Permission tag checked against config.toolPermissions. */
   readonly permission: string
+  /** Owner-only tools are hidden from delegates and denied if called anyway. */
+  readonly ownerOnly?: boolean
   readonly schema: TSchema
   execute(
     input: z.infer<TSchema>,

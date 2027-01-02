@@ -1,7 +1,6 @@
-import { readFileSync } from 'node:fs'
 import { z } from 'zod'
 import type { IrisTool } from '../types'
-import { requireConfirm, wa } from './helpers'
+import { readSafeLocalFile, requireConfirm, wa } from './helpers'
 
 const inputSchema = z.object({
   action: z.enum(['get_picture', 'get_about', 'set_about', 'set_name', 'set_picture', 'delete_picture', 'get_text_status', 'set_text_status']),
@@ -11,11 +10,12 @@ const inputSchema = z.object({
   picturePath: z.string().optional().describe('Local square JPEG path for set_picture')
 })
 
-export function createWhatsAppProfileTool(): IrisTool<typeof inputSchema> {
+export function createWhatsAppProfileTool(allowedRoots: readonly string[] = ['./workspace', './data']): IrisTool<typeof inputSchema> {
   return {
     name: 'whatsapp_profile',
     description:
       'WhatsApp profile: get_picture, get_about, set_about, set_name (push name), set_picture/delete_picture (own or group), get/set_text_status (emoji + text). Changes ask owner confirmation.',
+    ownerOnly: true,
     permission: 'whatsapp',
     schema: inputSchema,
     async execute(input, ctx) {
@@ -49,10 +49,8 @@ export function createWhatsAppProfileTool(): IrisTool<typeof inputSchema> {
           if (!input.picturePath) return 'picturePath is required for set_picture.'
           const denied = await requireConfirm(ctx, `Set profile picture from ${input.picturePath}${input.jid ? ` for ${input.jid}` : ''}?`)
           if (denied) return denied
-          const id = await client.profile.setProfilePicture(
-            new Uint8Array(readFileSync(input.picturePath)),
-            input.jid
-          )
+          const picture = await readSafeLocalFile(allowedRoots, input.picturePath, 5 * 1024 * 1024, ctx, 'set_picture')
+          const id = await client.profile.setProfilePicture(picture.bytes, input.jid)
           return `Profile picture updated (${id ?? 'ok'}).`
         }
         case 'delete_picture': {

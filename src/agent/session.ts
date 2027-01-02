@@ -35,7 +35,14 @@ export class SessionManager {
   }
 
   saveHistory(chatJid: string, messages: readonly ChatMessage[], summary = ''): void {
-    this.db.saveSession(chatJid, messages, summary)
+    // Append this turn to existing history (loop passes only the new turn);
+    // replacing here wiped prior context and the compaction summary.
+    const existing = this.db.getSession(chatJid)
+    this.db.saveSession(
+      chatJid,
+      [...existing.messages, ...messages],
+      summary || existing.summary
+    )
   }
 
   async buildMessages(

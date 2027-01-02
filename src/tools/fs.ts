@@ -13,6 +13,8 @@ const inputSchema = z.object({
 })
 
 const MAX_READ = 20_000
+const SENSITIVE_PATH = /(^|[\\/])(\.env(\..*)?|iris\.db(-wal|-shm)?|auth|credentials?|secrets?|\.ssh)([\\/]|$)|\.(pem|key|p12)$|token|password/i
+export function isSensitiveFsPath(p: string): boolean { return SENSITIVE_PATH.test(p) }
 
 /** Resolve path inside an allowed root, guarding traversal + symlinks. Null = denied. */
 export function resolveAllowedPath(
@@ -43,6 +45,7 @@ export function createFsTool(config: IrisConfig): IrisTool<typeof inputSchema> {
     name: 'fs',
     description:
       'Read, write, edit, list, delete files inside the Iris workspace (plus IRIS_FS_ALLOWED_DIRS). Paths outside are denied. Overwrite/delete ask owner to confirm.',
+    ownerOnly: true,
     permission: 'fs',
     schema: inputSchema,
     async execute(input, ctx: ToolContext): Promise<string> {
@@ -51,6 +54,10 @@ export function createFsTool(config: IrisConfig): IrisTool<typeof inputSchema> {
       if (!path) {
         audit(ctx, input.action, input.path, false)
         return `Denied: "${input.path}" is outside allowed directories (${roots.join(', ')}).`
+      }
+      if (isSensitiveFsPath(path)) {
+        const ok = await ctx.confirm(`⚠️ Sensitive path: ${input.action} \`${input.path}\` can expose secrets. Continue?`)
+        if (!ok) { audit(ctx, input.action, path, false); return 'Cancelled: owner did not confirm sensitive path.' }
       }
       audit(ctx, input.action, path, true)
       switch (input.action) {

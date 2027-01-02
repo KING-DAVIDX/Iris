@@ -106,13 +106,20 @@ OWNER_NAME=Your Name
 > ⚠️ The keyless `free-ai` model is small: fine for chatting, **unreliable
 > at tool calling**. For real agent work (WhatsApp tools, skills, exec)
 > configure a tool-capable provider via `AI_*` or `IRIS_PROVIDERS_JSON` —
-> a configured provider automatically becomes the active default and
-> freellm drops to last-resort fallback.
+> a configured provider automatically becomes the active default. For
+> privacy, once a real provider is configured your conversation is **not**
+> silently sent to the keyless freellm service as a fallback unless you
+> opt in with `IRIS_FREELLM_FALLBACK=on`. `/model` switches per chat, so
+> one chat can run a different model from the default.
 
 WhatsApp delivers messages under a privacy **LID** as well as your phone
 number — Iris allowlists both. If Iris ignores you, check the logs for your
 LID and set `OWNER_LID=...@lid`. Optional: `DELEGATE_TOKEN` lets a trusted
-second agent command Iris by including `token:<value>` in a message.
+second agent talk to Iris by including `token:<value>` in a message.
+Delegates are **not** near-owners: they can chat and use web/skill tools
+only. Schedule, memory, model switching, WhatsApp tools, voice and
+sub-agents are owner-only, and a scheduled job always fires as whoever
+created it — never with borrowed owner powers.
 
 Persona: copy the templates and make them yours —
 
@@ -130,12 +137,13 @@ Basic agent commands only — everything else is natural language.
 | Command | What it does |
 |---|---|
 | `/new` | Start a fresh session (this chat only) |
+| `/clearall` | Owner only — clear **all** chat sessions (asks to confirm; long-term memory and schedules are kept) |
 | `/model [name]` | List / switch AI model (per chat — DM and each group separate) |
 | `/status` | Agent status, uptime |
 | `/skills` | List installed skills |
 | `/schedule` | Cron jobs: list, `add <cron> \| <prompt>`, `delete <id>` |
 | `/memory` | Show long-term memory |
-| `/stop` | Abort the running task |
+| `/stop` | Owner only — shut down Iris (asks to confirm) |
 | `/help` | Command help |
 | `/welcome` | Welcome guide (also sent once to your own chat on first connect) |
 | `/logout` | Owner only — wipe session (asks to confirm) |
@@ -154,14 +162,17 @@ The agent acts through permission-gated, audit-logged tools:
   add/remove/promote/demote, leave, invite link, settings
 - **whatsapp_profile** — picture, About, display name, text status
 - **whatsapp_media** — send image/video/audio/document/sticker,
-  download inbound media
+  download inbound media; local files locked to workspace/data dirs,
+  remote URLs SSRF-guarded with timeout + 25MB cap, sensitive files and
+  sends outside the current chat ask the owner first
 
 Posting, member changes and other externally visible actions ask the
 owner to confirm in chat first.
 
-- **exec** — shell commands, owner-only, timeout + output cap, audit
-  logged; destructive or non-allowlisted commands (`IRIS_EXEC_APPROVED`)
-  ask the owner to confirm in chat first
+- **exec** — shell commands, owner-only, cwd locked to the workspace,
+  secrets stripped from the child environment, timeout + output cap, audit
+  logged; destructive, secret-touching (`.env`, db, auth, keys) or
+  non-allowlisted commands (`IRIS_EXEC_APPROVED`) ask the owner first
 - **fs** — read/write/edit/list/delete inside the workspace (plus
   `IRIS_FS_ALLOWED_DIRS`); traversal/symlink escapes denied,
   overwrite/delete confirm first

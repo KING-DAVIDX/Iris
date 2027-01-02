@@ -2,10 +2,11 @@ import { existsSync, mkdirSync } from 'node:fs'
 import { z } from 'zod'
 import type { IrisConfig } from '../config'
 import type { IrisTool, ToolContext } from './types'
+import { resolveAllowedPath } from './fs'
 
 const inputSchema = z.object({
   command: z.string().min(1).max(4000).describe('Shell command to run (sh -c)'),
-  cwd: z.string().max(500).optional().describe('Working directory (default: Iris workspace)'),
+  cwd: z.string().max(500).optional().describe('Working directory inside the Iris workspace (default: workspace root)'),
   timeoutMs: z.number().int().min(1000).max(120_000).optional().describe('Timeout ms (default 30000, max 120000)')
 })
 
@@ -25,18 +26,43 @@ export function isDestructiveCommand(command: string): boolean {
 
 export function isApprovedCommand(command: string, approved: readonly string[]): boolean {
   const cmd = command.trim()
-  // Chained/piped commands are never auto-approved.
-  if (/[;&|`$]|\$\(/.test(cmd)) return false
+  // Chained/piped/redirected/multi-line commands are never auto-approved.
+  if (/[;&|`$<>\n\r]|\$\(/.test(cmd)) return false
   return approved.some((prefix) => cmd === prefix || cmd.startsWith(`${prefix} `))
 }
 
 const MAX_OUTPUT = 8000
 
+/** Commands that would read secrets or dump the environment. They always
+ *  ask first (even `cat`, which is otherwise approved) — YOLO still applies. */
+const SENSITIVE_COMMAND: readonly RegExp[] = [
+  /\.env\b/, /iris\.db\b/, /(^|[\s/])auth([\s/]|$)/, /credentials?/i,
+  /\.ssh\b/, /id_rsa/, /\.(pem|key|p12)\b/, /\/proc\/[^\s]*\/environ/,
+  /(^|[;&|]\s*)(env|printenv|set|export\s+-p)(\s|$|;)/, /DELEGATE_TOKEN|API_KEY|_TOKEN\b|_SECRET\b/i
+]
+export function isSensitiveCommand(command: string): boolean {
+  return SENSITIVE_COMMAND.some((re) => re.test(command))
+}
+
+/** Environment for spawned commands: a small allowlist only. Provider keys,
+ *  delegate token, owner identity and every other secret stay out, so
+ *  `env`/`printenv`/a stray script cannot leak them. */
+const EXEC_ENV_ALLOW = ['PATH', 'HOME', 'USER', 'LANG', 'LC_ALL', 'TZ', 'TERM', 'TMPDIR', 'SHELL'] as const
+export function sanitizedExecEnv(env: Record<string, string | undefined> = process.env): Record<string, string> {
+  const out: Record<string, string> = {}
+  for (const key of EXEC_ENV_ALLOW) {
+    const value = env[key]
+    if (value) out[key] = value
+  }
+  return out
+}
+
 export function createExecTool(config: IrisConfig): IrisTool<typeof inputSchema> {
   return {
     name: 'exec',
     description:
-      'Run a shell command on the host. Owner-only. Destructive or non-allowlisted commands ask the owner to confirm in chat first. Output is capped.',
+      'Run a shell command on the host. Owner-only, cwd locked to workspace, secrets stripped from env. Destructive, secret-touching or non-allowlisted commands ask the owner to confirm first. Output is capped.',
+    ownerOnly: true,
     permission: 'exec',
     schema: inputSchema,
     async execute(input, ctx: ToolContext): Promise<string> {
@@ -45,9 +71,14 @@ export function createExecTool(config: IrisConfig): IrisTool<typeof inputSchema>
         return 'Denied: exec is owner-only.'
       }
       const destructive = isDestructiveCommand(input.command)
+      const sensitive = isSensitiveCommand(input.command)
       const approved = isApprovedCommand(input.command, config.execApproved)
-      if (destructive || !approved) {
-        const why = destructive ? '⚠️ Destructive command' : '⚠️ Command not on the approved list'
+      if (destructive || sensitive || !approved) {
+        const why = destructive
+          ? '⚠️ Destructive command'
+          : sensitive
+            ? '⚠️ Command touches secrets/env'
+            : '⚠️ Command not on the approved list'
         const ok = await ctx.confirm(`${why}:\n\`${input.command.slice(0, 500)}\``)
         if (!ok) {
           audit(ctx, input.command, false, 'confirm_denied')
@@ -55,7 +86,16 @@ export function createExecTool(config: IrisConfig): IrisTool<typeof inputSchema>
         }
       }
       const timeoutMs = input.timeoutMs ?? 30_000
-      const cwd = input.cwd ?? config.workspaceDir
+      // cwd is locked to the workspace (+ IRIS_FS_ALLOWED_DIRS): a command
+      // cannot start life inside the data/auth/secret dirs.
+      const roots = [config.workspaceDir, ...config.fsAllowedDirs]
+      const cwd = input.cwd
+        ? resolveAllowedPath(roots, config.workspaceDir, input.cwd)
+        : config.workspaceDir
+      if (!cwd) {
+        audit(ctx, input.command, false, 'cwd_outside_workspace')
+        return `Denied: cwd "${input.cwd}" is outside the workspace (${roots.join(', ')}).`
+      }
       if (!input.cwd) mkdirSync(cwd, { recursive: true })
       if (!existsSync(cwd)) return `Working directory not found: ${cwd}`
       const started = Date.now()
@@ -63,7 +103,7 @@ export function createExecTool(config: IrisConfig): IrisTool<typeof inputSchema>
         cwd,
         stdout: 'pipe',
         stderr: 'pipe',
-        env: { ...process.env }
+        env: sanitizedExecEnv()
       })
       let timedOut = false
       const timer = setTimeout(() => {

@@ -420,12 +420,19 @@ export class ZapoAdapter implements WhatsAppPort {
       ? { quote: options.quote as WaSendMessageOptions['quote'] }
       : undefined
     const content: WaSendMessageContent = { type: 'text', text: toWhatsApp(text) }
-    const result: WaMessagePublishResult = await this.client.message.send(
-      to,
-      content,
-      sendOptions
-    )
-    return result.id
+    try {
+      const result: WaMessagePublishResult = await this.client.message.send(to, content, sendOptions)
+      return result.id
+    } catch (err) {
+      // Transient signal-session/fanout drops (key fetch timed out while the
+      // socket resumed) used to lose the reply entirely. One delayed retry
+      // after zapo re-establishes the session recovers most of them.
+      if (!isRetryableSendError(err)) throw err
+      this.log.warn({ err }, 'send failed with transient session error; retrying once')
+      await new Promise((r) => setTimeout(r, 2500))
+      const result: WaMessagePublishResult = await this.client.message.send(to, content, sendOptions)
+      return result.id
+    }
   }
 
   async sendComposing(to: string, active: boolean): Promise<void> {
@@ -598,4 +605,12 @@ function pickContextInfo(message: WaIncomingMessageEvent['message']): ContextInf
     }
   }
   return undefined
+}
+
+/** Errors worth one retry: missing signal sessions / fanout drops / socket
+ *  churn. Permanent errors (bad JID, logged out) are not retried. */
+export function isRetryableSendError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err)
+  return /signal session|fanout|missing sender key|socket|connection closed|timed out|timeout/i.test(msg)
+    && !/logged out|unauthorized|401/i.test(msg)
 }

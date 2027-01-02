@@ -8,7 +8,7 @@ const schema=z.object({tasks:z.array(z.string().max(4000)).min(1).max(5),maxRoun
 export function createSubagentTool(deps:{providers:ProviderManager,tools:ToolRegistry,systemPrompt:()=>string}):IrisTool<typeof schema>{
   async function runOne(task:string,ctx:ToolContext,maxRounds:number):Promise<string>{
     const messages:ChatMessage[]=[{role:'system',content:`${deps.systemPrompt()}\n\nYou are a focused Iris sub-agent. Complete only this task, use tools when needed, report concise result. Do not message the owner directly unless task says so.`},{role:'user',content:task}]
-    const specs=deps.tools.specs().filter(s=>s.name!=='subagent')
+    const specs=deps.tools.specs(ctx.isOwner).filter(s=>s.name!=='subagent')
     for(let round=0;round<maxRounds;round++){
       const res=await deps.providers.chat(messages,specs,{chatJid:ctx.chatJid})
       if(!res.toolCalls.length) return res.text.trim()||'(no result)'
@@ -18,7 +18,7 @@ export function createSubagentTool(deps:{providers:ProviderManager,tools:ToolReg
     }
     return '(sub-agent hit round limit)'
   }
-  return {name:'subagent',permission:'skill',schema,description:'Spawn 1-5 parallel sub-agents for independent tasks; returns each result. Use for parallel research/checks.',
+  return {name:'subagent',ownerOnly:true,permission:'skill',schema,description:'Owner-only. Spawn 1-5 parallel sub-agents for independent tasks; returns each result. Use for parallel research/checks.',
   async execute(input,ctx){
     const results=await Promise.all(input.tasks.map(async(t,i)=>{try{return `## Sub-agent ${i+1}: ${t.slice(0,120)}\n${await runOne(t,ctx,input.maxRounds??3)}`}catch(err){return `## Sub-agent ${i+1} failed\n${err instanceof Error?err.message:String(err)}`}}))
     return results.join('\n\n')

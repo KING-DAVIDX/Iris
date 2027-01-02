@@ -90,10 +90,11 @@ describe('vision tries all providers, short failure', () => {
       expect(out.description).toBe('a red circle')
       expect(out.model).toBe('plain:plain-model')
       expect(hits).toEqual(['vis', 'vis', 'dead', 'plain'])
-      // dead circuit-broken: second describe skips it
+      // dead (401) and vis (2x transient 503) circuit-broken: second
+      // describe skips both and goes straight to the working model
       hits.length = 0
       await pm.describeImages(img, 'image', '', false, GROUP)
-      expect(hits).toEqual(['vis', 'vis', 'plain'])
+      expect(hits).toEqual(['plain'])
       db.close()
     } finally { server.stop(true) }
   }, 30_000)

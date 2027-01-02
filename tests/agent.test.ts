@@ -133,7 +133,8 @@ function makeRuntime(overrides: Record<string, string | undefined> = {}) {
     audit,
     log: logger,
     maxRounds: config.maxToolRounds,
-    confirm: async () => true
+    confirm: async () => true,
+    isOwner: (actor: string) => actor === '15550000000@s.whatsapp.net'
   })
   return { config, providers, tools, session, agent }
 }

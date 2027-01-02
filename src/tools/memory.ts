@@ -14,7 +14,8 @@ export function createMemoryTool(db: IrisDb): IrisTool<typeof inputSchema> {
   return {
     name: 'memory',
     description:
-      'Save, recall, or forget long-term facts in Iris SQLite memory. Use save for durable preferences or facts; recall to search.',
+      'Owner-only. Save, recall, or forget long-term facts in Iris SQLite memory. Use save for durable preferences or facts; recall to search.',
+    ownerOnly: true,
     permission: 'memory',
     schema: inputSchema,
     async execute(input, ctx: ToolContext): Promise<string> {

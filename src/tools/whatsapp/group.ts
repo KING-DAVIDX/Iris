@@ -17,6 +17,7 @@ export function createWhatsAppGroupTool(): IrisTool<typeof inputSchema> {
     name: 'whatsapp_group',
     description:
       'Manage WhatsApp groups: info, list, create, set_subject/description, add/remove/promote/demote participants, leave, invite_code, revoke_invite, set_setting (announcement/restrict/membership_approval_mode). Member and destructive changes ask owner confirmation.',
+    ownerOnly: true,
     permission: 'whatsapp',
     schema: inputSchema,
     async execute(input, ctx) {

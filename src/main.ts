@@ -102,10 +102,10 @@ export class IrisRuntime {
     this.tools.register(createScheduleTool(this.db))
     this.tools.register(createVoiceTool(this.config))
     this.tools.register(createWhatsAppMessageTool())
-    this.tools.register(createWhatsAppChannelTool())
+    this.tools.register(createWhatsAppChannelTool([this.config.workspaceDir, this.config.dataDir]))
     this.tools.register(createWhatsAppStatusTool())
     this.tools.register(createWhatsAppGroupTool())
-    this.tools.register(createWhatsAppProfileTool())
+    this.tools.register(createWhatsAppProfileTool([this.config.workspaceDir, this.config.dataDir]))
     this.tools.register(
       createWhatsAppMediaTool([this.config.workspaceDir, this.config.dataDir])
     )
@@ -133,9 +133,12 @@ export class IrisRuntime {
       providers: this.providers, tools: this.tools,
       systemPrompt: () => this.persona.buildSystemPrompt(this.config.owner.name, [])
     }))
-    this.scheduler = new Scheduler(this.db, this.log, async (chatJid, prompt, id) => {
+    this.scheduler = new Scheduler(this.db, this.log, async (chatJid, prompt, id, actor) => {
       this.log.info({ id }, 'scheduled job firing')
-      await this.agent.run(this.ownerChatJid(), chatJid, `[Scheduled job ${id}] ${prompt}`)
+      // Run as whoever created the job so a delegate-created job can never
+      // borrow owner powers at fire time. Legacy jobs (no actor) were
+      // owner-created before actor tracking, so they run as owner.
+      await this.agent.run(actor || this.ownerChatJid(), chatJid, `[Scheduled job ${id}] ${prompt}`)
     })
     this.heartbeat = new Heartbeat(
       this.config.workspaceDir, this.config.heartbeatMs, this.log,
@@ -493,6 +496,9 @@ export class IrisRuntime {
     await this.pacer.schedule(() =>
       this.transport.sendText(chatJid, `${description}\n✅ Reply "yes" to confirm or ❌ "no" to cancel.`)
     )
+    // A second confirm for the same chat supersedes the first; resolve it
+    // false instead of overwriting the map entry and hanging that turn.
+    this.confirmations.get(chatJid)?.resolve(false)
     return new Promise<boolean>((resolve) => {
       const timer = setTimeout(() => {
         if (this.confirmations.get(chatJid)?.resolve === resolve) {

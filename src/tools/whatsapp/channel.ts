@@ -1,7 +1,6 @@
-import { readFileSync } from 'node:fs'
 import { z } from 'zod'
 import type { IrisTool } from '../types'
-import { requireConfirm, wa } from './helpers'
+import { readSafeLocalFile, requireConfirm, wa } from './helpers'
 
 const inputSchema = z.object({
   action: z.enum(['info', 'list', 'post', 'post_poll', 'update', 'create', 'follow', 'unfollow', 'mute', 'unmute', 'delete']),
@@ -13,11 +12,12 @@ const inputSchema = z.object({
   picturePath: z.string().optional().describe('Local JPEG/PNG path for channel picture (update/create)')
 })
 
-export function createWhatsAppChannelTool(): IrisTool<typeof inputSchema> {
+export function createWhatsAppChannelTool(allowedRoots: readonly string[] = ['./workspace', './data']): IrisTool<typeof inputSchema> {
   return {
     name: 'whatsapp_channel',
     description:
       'Manage WhatsApp Channels (newsletters): info, list subscribed, post text/poll, update name/description/picture, create, follow/unfollow, mute/unmute, delete. Posting and profile changes ask owner confirmation.',
+    ownerOnly: true,
     permission: 'whatsapp',
     schema: inputSchema,
     async execute(input, ctx) {
@@ -61,10 +61,13 @@ export function createWhatsAppChannelTool(): IrisTool<typeof inputSchema> {
           if (!input.name && !input.description && !input.picturePath) return 'Give name, description and/or picturePath.'
           const denied = await requireConfirm(ctx, `Update channel ${jid} (${[input.name && 'name', input.description && 'description', input.picturePath && 'picture'].filter(Boolean).join(', ')})?`)
           if (denied) return denied
+          const picture = input.picturePath
+            ? (await readSafeLocalFile(allowedRoots, input.picturePath, 5 * 1024 * 1024, ctx, 'channel picture')).bytes
+            : undefined
           const c = await client.newsletter.update(jid, {
             ...(input.name ? { name: input.name } : {}),
             ...(input.description ? { description: input.description } : {}),
-            ...(input.picturePath ? { picture: new Uint8Array(readFileSync(input.picturePath)) } : {})
+            ...(picture ? { picture } : {})
           })
           return `Channel updated: ${c.name ?? jid}.`
         }
@@ -72,10 +75,13 @@ export function createWhatsAppChannelTool(): IrisTool<typeof inputSchema> {
           if (!input.name) return 'name is required for create.'
           const denied = await requireConfirm(ctx, `Create channel "${input.name}"?`)
           if (denied) return denied
+          const picture = input.picturePath
+            ? (await readSafeLocalFile(allowedRoots, input.picturePath, 5 * 1024 * 1024, ctx, 'channel picture')).bytes
+            : undefined
           const c = await client.newsletter.create({
             name: input.name,
             ...(input.description ? { description: input.description } : {}),
-            ...(input.picturePath ? { picture: new Uint8Array(readFileSync(input.picturePath)) } : {})
+            ...(picture ? { picture } : {})
           })
           return `Channel created: ${c.name ?? input.name} — ${c.jid}.`
         }

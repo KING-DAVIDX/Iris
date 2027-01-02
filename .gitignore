@@ -13,3 +13,13 @@ workspace/data/
 *.log
 coverage/
 .DS_Store
+# Personal persona files (templates are *.example.md and stay tracked)
+workspace/SOUL.md
+workspace/USER.md
+workspace/AGENTS.md
+workspace/MEMORY.md
+workspace/HEARTBEAT.md
+# Local backup/patch leftovers must never be committed
+*.bak
+*.bak-*
+*.bak[0-9]

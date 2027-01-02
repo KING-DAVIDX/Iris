@@ -81,6 +81,8 @@ describe('exec tool', () => {
     expect(isDestructiveCommand('uptime')).toBe(false)
     expect(isApprovedCommand('git status', config.execApproved)).toBe(true)
     expect(isApprovedCommand('uptime; rm x', config.execApproved)).toBe(false)
+    expect(isApprovedCommand('ls\nid', config.execApproved)).toBe(false)
+    expect(isApprovedCommand('cat x > y', config.execApproved)).toBe(false)
   })
 })
 
@@ -120,6 +122,8 @@ describe('web tool', () => {
     expect(isPrivateIp('192.168.1.1')).toBe(true)
     expect(isPrivateIp('8.8.8.8')).toBe(false)
     expect(isPrivateIp('::1')).toBe(true)
+    expect(isPrivateIp('::ffff:172.16.0.1')).toBe(true)
+    expect(isPrivateIp('::ffff:8.8.8.8')).toBe(false)
     await expect(assertPublicUrl('http://127.0.0.1:8088/')).rejects.toThrow('Blocked')
     await expect(assertPublicUrl('http://localhost/')).rejects.toThrow('Blocked')
     await expect(assertPublicUrl('file:///etc/passwd')).rejects.toThrow('http')

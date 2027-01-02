@@ -1,9 +1,12 @@
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { basename, join, resolve, sep } from 'node:path'
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { basename, join, resolve } from 'node:path'
 import { z } from 'zod'
 import type { WaSendMessageContent } from 'zapo-js'
 import type { IrisTool } from '../types'
-import { requireConfirm, wa } from './helpers'
+import { readSafeLocalFile, requireConfirm, wa } from './helpers'
+import { fetchPublicBytes } from '../web'
+
+export const MAX_MEDIA_BYTES = 25 * 1024 * 1024
 
 const inputSchema = z.object({
   action: z.enum(['send_image', 'send_video', 'send_audio', 'send_document', 'send_sticker', 'download']),
@@ -25,17 +28,11 @@ const KIND = {
 
 export function createWhatsAppMediaTool(allowedRoots: readonly string[]): IrisTool<typeof inputSchema> {
   const roots = allowedRoots.map((r) => resolve(r))
-  const safePath = (p: string): string => {
-    const full = resolve(p)
-    if (!roots.some((r) => full === r || full.startsWith(r + sep))) {
-      throw new Error(`Path outside allowed dirs (${roots.join(', ')}): ${p}`)
-    }
-    return full
-  }
   return {
     name: 'whatsapp_media',
     description:
-      'Send WhatsApp media (image/video/audio/document/sticker) from a local file in the Iris workspace/data dirs or a URL, or download media from a recent inbound message by messageId.',
+      'Owner-only. Send WhatsApp media (image/video/audio/document/sticker) from a local file in the Iris workspace/data dirs or a public URL (SSRF-guarded, 25MB cap), or download media from a recent inbound message by messageId.',
+    ownerOnly: true,
     permission: 'whatsapp',
     schema: inputSchema,
     async execute(input, ctx) {
@@ -45,27 +42,34 @@ export function createWhatsAppMediaTool(allowedRoots: readonly string[]): IrisTo
         const event = ctx.resolveMessageEvent?.(input.messageId)
         if (!event) return 'Message not in recent cache; cannot download.'
         const bytes = await ctx.transport.downloadMedia(event)
+        if (bytes.length > MAX_MEDIA_BYTES) return `Download too large (${bytes.length}B > ${MAX_MEDIA_BYTES}B cap).`
         const dir = join(roots[roots.length - 1] ?? '.', 'media')
         mkdirSync(dir, { recursive: true })
-        const out = join(dir, `${input.messageId}.bin`)
+        const safeId = input.messageId.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 80) || 'media'
+        const out = join(dir, `${safeId}.bin`)
         writeFileSync(out, bytes)
         return `Downloaded ${bytes.length} bytes to ${out}.`
       }
       if (!input.to) return 'to is required for sends.'
       if (!input.path && !input.url) return 'path or url is required for sends.'
+      // Sending media outside the current chat is externally visible: confirm.
+      if (input.to !== ctx.chatJid) {
+        const denied = await requireConfirm(ctx, `Send ${input.action.replace('send_', '')} to ${input.to}?`)
+        if (denied) return denied
+      }
       let media: Uint8Array
       let fileName: string | undefined
       if (input.path) {
-        const full = safePath(input.path)
-        media = new Uint8Array(readFileSync(full))
-        fileName = basename(full)
+        const local = await readSafeLocalFile(roots, input.path, MAX_MEDIA_BYTES, ctx, 'whatsapp_media')
+        media = local.bytes
+        fileName = local.fileName
       } else {
         const denied = await requireConfirm(ctx, `Fetch and send media from ${input.url} to ${input.to}?`)
         if (denied) return denied
-        const res = await fetch(input.url!)
-        if (!res.ok) return `Fetch failed: HTTP ${res.status}`
-        media = new Uint8Array(await res.arrayBuffer())
-        fileName = basename(new URL(input.url!).pathname) || undefined
+        // SSRF-guarded (private IPs + redirect hops blocked), timeout + size cap.
+        const fetched = await fetchPublicBytes(input.url!, MAX_MEDIA_BYTES, 20_000)
+        media = fetched.bytes
+        fileName = basename(new URL(fetched.url).pathname) || undefined
       }
       const kind = KIND[input.action]
       const content = {

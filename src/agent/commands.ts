@@ -19,7 +19,8 @@ export interface CommandContext {
 
 const HELP = [
   '🌿 *Iris commands*',
-  '✅ /new — fresh session',
+  '✅ /new — fresh session (this chat)',
+  '🧹 /clearall — clear ALL chat sessions (owner only)',
   '🤖 /model [name] — list or switch models',
   '🟢 /status — runtime status',
   '🧩 /skills — available skills',
@@ -66,7 +67,17 @@ export async function handleCommand(
     case '/new':
       ctx.db.resetSession(ctx.chatJid)
       return '✅ *New session started.*\nFresh context for this chat — what shall we do?'
+    case '/clearall': {
+      if (!ctx.isOwner) return '🔒 Denied: owner only.'
+      const before = ctx.db.counts().sessions
+      if (!(await ctx.confirm(`🧹 Clear ALL ${before} chat session(s)? Long-term memory and schedules stay.`, true))) {
+        return '↩️ Cancelled — sessions kept.'
+      }
+      const cleared = ctx.db.clearAllSessions()
+      return `🧹 ✅ *Cleared ${cleared} session(s).* Every chat starts fresh; memory kept.`
+    }
     case '/model': {
+      if (!ctx.isOwner) return '🔒 Denied: owner only.'
       if (!restText) {
         const listing = ctx.providers.listModels(ctx.chatJid)
         return `🤖 *Model* (this chat)\nActive: *${listing.active}*\nAvailable: ${listing.models.join(', ')}\nSwitch: /model <name>`
@@ -97,6 +108,7 @@ export async function handleCommand(
         ? ['🧩 *Skills:*', ...ctx.skills.map((s) => typeof s === 'string' ? `• ${s}` : `• *${s.name}* — ${s.description}`)].join('\n')
         : '🧩 No skills installed yet. Add skills/<name>/SKILL.md.'
     case '/schedule': {
+      if (!ctx.isOwner) return '🔒 Denied: owner only.'
       const [sub, ...args] = restText.split(/\s+/)
       if (!sub || sub === 'list') {
         const rows = ctx.db.listSchedules()
@@ -111,13 +123,14 @@ export async function handleCommand(
         if (!cron || !prompt) return '⏰ Usage: /schedule add <cron> | <prompt>  e.g. /schedule add 0 9 * * * | Morning briefing'
         try {
           const next = nextCronRun(cron); const id = `job-${Date.now().toString(36)}`
-          ctx.db.upsertSchedule({ id, chatJid: ctx.chatJid, cron, prompt, createdAtMs: Date.now(), enabled: true })
+          ctx.db.upsertSchedule({ id, chatJid: ctx.chatJid, cron, prompt, createdAtMs: Date.now(), enabled: true, actor: ctx.actor })
           return `✅ Scheduled ${id} \`${cron}\`, next ${next.toLocaleString()}.`
         } catch (err) { return `⚠️ ${err instanceof Error ? err.message : String(err)}` }
       }
       return '⏰ Usage: /schedule [list | add <cron> | <prompt> | delete <id>]'
     }
     case '/memory': {
+      if (!ctx.isOwner) return '🔒 Denied: owner only.'
       if (!restText) return '🧠 Usage: /memory <query>'
       const rows = ctx.db.recallMemory(restText, 10)
       return rows.length
