@@ -80,6 +80,7 @@ export function createLearnTool(workspaceDir: string): IrisTool<typeof inputSche
         if (exists) {
           appendSection(file, `Update — ${today()}`, body)
           audit(ctx, 'create_skill_append', slug, true)
+          await ctx.notify?.(`💾 Self-improvement review: Skill '${slug}' patched`).catch(() => undefined)
           return `✅ Skill "${slug}" already existed; appended update to skills/${slug}/SKILL.md (nothing overwritten).`
         }
         writeFileSync(file, [
@@ -93,6 +94,7 @@ export function createLearnTool(workspaceDir: string): IrisTool<typeof inputSche
           ''
         ].join('\n'))
         audit(ctx, 'create_skill', slug, true)
+        await ctx.notify?.(`💾 Self-improvement review: Skill '${slug}' created`).catch(() => undefined)
         return `✅ Created skill "${slug}" at skills/${slug}/SKILL.md.`
       }
 
@@ -113,6 +115,7 @@ export function createLearnTool(workspaceDir: string): IrisTool<typeof inputSche
       }
       appendSection(file, `Lesson — ${today()}`, input.lesson.trim())
       audit(ctx, 'append_lesson', slug, true)
+      await ctx.notify?.(`💾 Self-improvement review: Skill '${slug}' patched`).catch(() => undefined)
       return `✅ Lesson appended to skills/${slug}/SKILL.md.`
     }
   }

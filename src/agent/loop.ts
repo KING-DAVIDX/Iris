@@ -65,12 +65,23 @@ export class AgentLoop {
     const send = opts.send !== false
     if (send) void transport.sendComposing(chatJid, true).catch(() => undefined)
     const startedAt = Date.now()
-    let progressSent = false
+    let currentRound = 0
+    let currentTools: string[] = []
+    let lastProgressAt = 0
+    // Standard progress: first note after 20s, then every minute,
+    // with elapsed time, iteration x/150 and the running tool.
     const progressTimer = setInterval(() => {
-      if (!progressSent && Date.now() - startedAt > 15_000) {
-        progressSent = true
-        if (send) void pacer.schedule(() => transport.sendText(chatJid, 'Still working on it…', opts.quote ? { quote: opts.quote } : undefined))
-      }
+      const elapsed = Date.now() - startedAt
+      if (!send || elapsed < 20_000 || Date.now() - lastProgressAt < 60_000) return
+      lastProgressAt = Date.now()
+      const mins = Math.floor(elapsed / 60_000)
+      const when = mins >= 1 ? `${mins} min` : `${Math.round(elapsed / 1000)}s`
+      const tool = currentTools.length ? `, ${[...new Set(currentTools)].join('+')}` : ''
+      void pacer.schedule(() => transport.sendText(
+        chatJid,
+        `⏳ Working — ${when} — iteration ${currentRound + 1}/${maxRounds}${tool}`,
+        opts.quote ? { quote: opts.quote } : undefined
+      )).catch(() => undefined)
     }, 5_000)
 
     const toolCtx: ToolContext = {
@@ -81,6 +92,9 @@ export class AgentLoop {
       log,
       transport,
       confirm: opts.confirm ?? confirm,
+      notify: send
+        ? async (text: string) => { await pacer.schedule(() => transport.sendText(chatJid, text)) }
+        : undefined,
       raw: transport.raw,
       resolveMessageEvent: this.deps.resolveMessageEvent
     }
@@ -88,10 +102,13 @@ export class AgentLoop {
     try {
       let finalText = ''
       for (let round = 0; round < maxRounds; round++) {
+        currentRound = round
+        currentTools = []
         const roundAt = Date.now()
         const response = await providers.chat(messages, tools.specs(toolCtx.isOwner), { chatJid })
         log.info({ chatJid, round, model: response.model, toolCalls: response.toolCalls.map((c) => c.name), ms: Date.now() - roundAt }, 'agent round')
         const toolCalls = response.toolCalls
+        currentTools = toolCalls.map((c) => c.name)
         if (!toolCalls.length) {
           finalText = response.text.trim()
           if (finalText) {
@@ -143,7 +160,20 @@ export class AgentLoop {
         for (const [i, chunk] of chunks.entries()) {
           // Quote/tag the triggering message on the first chunk (groups).
           const options = i === 0 && opts.quote ? { quote: opts.quote } : undefined
-          await pacer.schedule(() => transport.sendText(chatJid, chunk, options))
+          try {
+            await pacer.schedule(() => transport.sendText(chatJid, chunk, options))
+          } catch (err) {
+            // Delivery failed (socket drop / suspend-thaw): wait for the
+            // reconnect, resend once, and label it — the original may
+            // still land, so warn it could be a duplicate (Standard).
+            log.warn({ err, chatJid }, 'reply delivery failed; retrying as recovered reply')
+            await new Promise((r) => setTimeout(r, 5_000))
+            await pacer.schedule(() => transport.sendText(
+              chatJid,
+              `♻️ Recovered reply — the connection dropped during delivery, so this may be a duplicate:\n\n${chunk}`,
+              options
+            ))
+          }
         }
       }
       audit.record({

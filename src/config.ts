@@ -43,7 +43,7 @@ const envSchema = z.object({
   // auto-detect a vision model among configured providers.
   AI_VISION_MODEL: z.string().optional().default(''),
   // aux = auxiliary vision model describes image, description cached + fed
-  // to main model (Hermes-style, follow-ups remember). direct = image bytes
+  // to main model (Standard, follow-ups remember). direct = image bytes
   // go straight to a vision-capable main model. auto = direct if active
   // model can see, else aux.
   AI_VISION_MODE: z.enum(['aux','direct','auto']).optional().default('aux'),
@@ -71,7 +71,7 @@ const envSchema = z.object({
   IRIS_TOOL_PERMISSIONS: csv,
   IRIS_EXEC_APPROVED: csv,
   IRIS_FS_ALLOWED_DIRS: csv,
-  IRIS_MAX_TOOL_ROUNDS: positiveInt(10),
+  IRIS_MAX_TOOL_ROUNDS: positiveInt(150),
   IRIS_COMPACT_AFTER_MESSAGES: positiveInt(40),
   IRIS_COMPACT_KEEP_RECENT: positiveInt(12),
   IRIS_HEARTBEAT_MS: positiveInt(3_600_000),

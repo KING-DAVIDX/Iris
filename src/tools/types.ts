@@ -13,6 +13,8 @@ export interface ToolContext {
   readonly transport: WhatsAppPort
   /** Ask the owner to confirm a destructive action in chat. */
   readonly confirm: (description: string) => Promise<boolean>
+  /** Visible side-note to the chat (e.g. self-improvement review). */
+  readonly notify?: (text: string) => Promise<void>
   /** Adapter-specific raw client (e.g. zapo WaClient), when needed. */
   readonly raw: unknown
   /** Resolve a recent inbound message event by its stanza id (for media download). */

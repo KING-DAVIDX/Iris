@@ -308,14 +308,7 @@ export class IrisRuntime {
     const typingTimer = setInterval(() => {
       void this.transport.sendComposing(msg.chatJid, true).catch(() => undefined)
     }, 8_000)
-    const progressTimer = isMedia ? undefined : setTimeout(() => {
-      progressSent = true
-      void this.pacer.schedule(() => this.transport.sendText(
-        msg.chatJid,
-        '⏳ Still working on it…',
-        msg.isGroup ? { quote: msg.raw } : undefined
-      )).catch(() => undefined)
-    }, 20_000)
+    const progressTimer = undefined
     void progressSent
     void this.transport.sendComposing(msg.chatJid, true).catch(() => undefined)
     try {
@@ -357,7 +350,7 @@ export class IrisRuntime {
             ? `[Sticker received (${meta}) — look at the attached image and react naturally to its character/expression/mood, like a person would.${text ? ` Caption: ${text}` : ''}]`
             : `[Image received (${meta}) — look at the attached image.]${text ? `\n${text}` : '\nDescribe what you see and respond helpfully.'}`
         } else {
-          // Hermes-style aux: vision model describes once, description is
+          // Standard aux: vision model describes once, description is
           // cached + injected as text so the main model and follow-ups
           // in this session remember the image/sticker.
           try {
